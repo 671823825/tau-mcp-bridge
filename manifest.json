@@ -1,0 +1,41 @@
+{
+  "id": "nichi.tau-mcp-bridge",
+  "name": "Tau MCP 桥接",
+  "description": "启动仅限本机回环的令牌鉴权桥接服务，让外部 MCP 客户端安全读写当前 Tau 资料库。",
+  "categories": ["page", "ai"],
+  "keywords": ["MCP", "AI", "桥接", "资料库", "Claude", "Cursor", "Antigravity"],
+  "locales": ["zh-CN", "en-US"],
+  "i18n": {
+    "en-US": {
+      "name": "Tau MCP Bridge",
+      "description": "Start a localhost-only token-authenticated bridge so external MCP clients can securely read and write your current Tau workspace.",
+      "keywords": ["MCP", "AI", "bridge", "notes", "Claude", "Cursor", "Antigravity"]
+    }
+  },
+  "version": "1.0.0",
+  "targets": {
+    "desktop": {
+      "minAppVersion": "0.70.0"
+    }
+  },
+  "permissions": [
+    "articles:read",
+    "articles:write",
+    "cards:read",
+    "cards:write",
+    "projects:read",
+    "projects:write",
+    "documents:read",
+    "documents:write"
+  ],
+  "backend": {
+    "entry": "backend.js",
+    "runtime": "node",
+    "apiVersion": 1,
+    "scope": "workspace",
+    "activation": "workspace-ready",
+    "lifetime": "persistent",
+    "reason": "在本地回环地址 127.0.0.1 启动桥接服务并写入本机连接配置文件，供外部 AI 工具通过 MCP 安全读写当前 Tau 资料库。",
+    "systemAccess": ["network", "filesystem"]
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+.sdk/
+dist/
+plugin/
+start-tau-dev.cmd
+*.log
+.DS_Store
