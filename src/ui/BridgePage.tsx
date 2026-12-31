@@ -154,7 +154,7 @@ export function BridgePage({ context }: PluginPageProps) {
     <div style={{ padding: "24px", maxWidth: "820px", margin: "0 auto", display: "grid", gap: "16px" }}>
       <div>
         <h2 style={{ fontSize: "20px", fontWeight: 700, marginBottom: "6px" }}>
-          Tau MCP 桥接 v1.1.0
+          Tau MCP 桥接 v1.1.1
         </h2>
         <p style={{ fontSize: "13px", opacity: 0.78 }}>
           通过本地 127.0.0.1 HTTP 令牌通道，供外部 MCP 客户端安全读写当前资料库（{context.workspaceId}

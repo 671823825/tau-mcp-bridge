@@ -3,8 +3,6 @@ import type {
   PluginContext,
   PluginFlashcardData,
   PluginFlashcardDraft,
-  PluginFlashcardRating,
-  PluginFlashcardStatus,
   PluginFlashcardType,
 } from "@tau/plugins";
 import { markdownToNodes, type SlateNode } from "../lib/nodes";
@@ -15,7 +13,6 @@ import {
   assertPermissionsGranted,
   newId,
   optEnumOrUndefined,
-  optInt,
   optRevision,
   optStr,
   optTags,
@@ -34,13 +31,9 @@ const FLASHCARD_TYPES: readonly PluginFlashcardType[] = [
   "boolean",
 ];
 const FLASHCARD_DIFFICULTIES = ["foundation", "standard", "advanced"] as const;
-const FLASHCARD_RATINGS: readonly PluginFlashcardRating[] = ["again", "hard", "good", "easy"];
-const FLASHCARD_STATUSES: readonly PluginFlashcardStatus[] = [
-  "new",
-  "learning",
-  "review",
-  "suspended",
-];
+
+const FLASHCARD_REVIEW_UNAVAILABLE_MSG =
+  "该功能依赖 flashcards:readCards / flashcards:review 权限；当前版本为兼容 Tau 插件中心线上校验已暂缓声明（卡组读写与单张/批量制卡不受影响），待插件中心升级权限白名单后将立即恢复。";
 
 function hasFlashcardBlankNode(nodes: unknown[]): boolean {
   for (const node of nodes) {
@@ -388,80 +381,27 @@ export const flashcardActions: Record<string, ActionHandler> = {
     } as unknown as JsonValue;
   },
 
-  async list_flashcards({ plugin }, params) {
-    await assertPermissionsGranted(plugin, ["flashcards:readCards"]);
-    const deckId = params.deckId !== undefined ? reqNum(params, "deckId") : undefined;
-    let statuses: PluginFlashcardStatus[] | undefined;
-    if (params.statuses !== undefined) {
-      if (!Array.isArray(params.statuses)) {
-        throw new Error("参数 'statuses' 必须是数组");
-      }
-      statuses = params.statuses.map((s) => {
-        if (typeof s !== "string" || !FLASHCARD_STATUSES.includes(s as PluginFlashcardStatus)) {
-          throw new Error(
-            `非法闪卡状态：${String(s)}。允许值：${FLASHCARD_STATUSES.join("、")}`,
-          );
-        }
-        return s as PluginFlashcardStatus;
-      });
-    }
-    const items = await plugin.flashcards.listCards({
-      ...(deckId !== undefined ? { deckId } : {}),
-      ...(statuses ? { statuses } : {}),
-      ...(optStr(params, "tag") ? { tag: optStr(params, "tag") } : {}),
-      ...(optStr(params, "search") ? { search: optStr(params, "search") } : {}),
-      ...(optInt(params, "limit", 1, 200) !== undefined
-        ? { limit: optInt(params, "limit", 1, 200) }
-        : {}),
-    });
-    return { items, count: items.length } as unknown as JsonValue;
+  async list_flashcards() {
+    throw new Error(FLASHCARD_REVIEW_UNAVAILABLE_MSG);
   },
 
-  async get_flashcard({ plugin }, params) {
-    await assertPermissionsGranted(plugin, ["flashcards:readCards"]);
-    const cardId = reqNum(params, "cardId");
-    const card = await plugin.flashcards.getCard(cardId);
-    if (!card) throw new Error(`未找到闪卡：${cardId}`);
-    return card as unknown as JsonValue;
+  async get_flashcard() {
+    throw new Error(FLASHCARD_REVIEW_UNAVAILABLE_MSG);
   },
 
-  async get_flashcard_review_queue({ plugin }, params) {
-    await assertPermissionsGranted(plugin, ["flashcards:readCards"]);
-    const deckId = params.deckId !== undefined ? reqNum(params, "deckId") : undefined;
-    const limit = optInt(params, "limit", 1, 200);
-    const items = await plugin.flashcards.getReviewQueue({
-      ...(deckId !== undefined ? { deckId } : {}),
-      ...(limit !== undefined ? { limit } : {}),
-    });
-    return { items, count: items.length } as unknown as JsonValue;
+  async get_flashcard_review_queue() {
+    throw new Error(FLASHCARD_REVIEW_UNAVAILABLE_MSG);
   },
 
-  async preview_flashcard_review({ plugin }, params) {
-    await assertPermissionsGranted(plugin, ["flashcards:review"]);
-    const cardId = reqNum(params, "cardId");
-    const preview = await plugin.flashcards.previewReview(cardId);
-    return { cardId, preview } as unknown as JsonValue;
+  async preview_flashcard_review() {
+    throw new Error(FLASHCARD_REVIEW_UNAVAILABLE_MSG);
   },
 
-  async submit_flashcard_review({ plugin, signal }, params) {
-    await assertPermissionsGranted(plugin, ["flashcards:review"]);
-    const cardId = reqNum(params, "cardId");
-    const rating = reqEnum(params, "rating", FLASHCARD_RATINGS);
-    const expectedRevision = optRevision(params, "expectedRevision");
-    assertNotAborted(signal, "提交闪卡复习评分");
-    const result = await plugin.flashcards.submitReview({
-      cardId,
-      rating,
-      ...(expectedRevision ? { expectedRevision } : {}),
-    });
-    return result as unknown as JsonValue;
+  async submit_flashcard_review() {
+    throw new Error(FLASHCARD_REVIEW_UNAVAILABLE_MSG);
   },
 
-  async undo_flashcard_review({ plugin, signal }, params) {
-    await assertPermissionsGranted(plugin, ["flashcards:review"]);
-    const undoToken = reqStr(params, "undoToken");
-    assertNotAborted(signal, "撤销闪卡复习评分");
-    const result = await plugin.flashcards.undoReview(undoToken);
-    return result as unknown as JsonValue;
+  async undo_flashcard_review() {
+    throw new Error(FLASHCARD_REVIEW_UNAVAILABLE_MSG);
   },
 };

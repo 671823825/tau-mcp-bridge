@@ -12,7 +12,7 @@
       "keywords": ["MCP", "AI", "bridge", "notes", "flashcards", "calendar", "todos", "table", "database", "Claude", "Cursor", "Antigravity"]
     }
   },
-  "version": "1.1.0",
+  "version": "1.1.1",
   "targets": {
     "desktop": {
       "minAppVersion": "0.79.4"
@@ -36,8 +36,6 @@
     "whiteboards:delete",
     "flashcards:read",
     "flashcards:write",
-    "flashcards:readCards",
-    "flashcards:review",
     "calendar:read",
     "calendar:write",
     "calendar:delete",

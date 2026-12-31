@@ -1,5 +1,13 @@
 # 更新日志
 
+## 1.1.1
+
+### 兼容 Tau 插件中心提审与全量升级汇总
+
+- **插件中心权限兼容**：暂缓声明 Tau 插件中心线上暂未开放的 `flashcards:readCards` 与 `flashcards:review` 权限（保留 `flashcards:read` / `flashcards:write`，卡组读写与单张/批量制作原生闪卡不受影响），待插件中心升级权限白名单后立即恢复读卡与复习评分工具。
+- **安全与可靠性（Issue #1）**：整篇替换强制校验 `contentRevision` 防静默覆盖；写前严格枚举校验；`~/.editor/tau-mcp-bridge.json` 原子写与仅当前用户读写权限收紧；超时返回 `unknown`、取消转发、`requestId` 幂等去重与 `tau_check_request`。
+- **全能力升级（Issue #2 / #3 + 方案 B）**：升级至 `@xiongtao.xt/tau-plugins@0.83.0`（要求 Tau 桌面版 ≥ 0.79.4），新增原生闪卡卡组与制卡、日历/日程与待办/清单全 CRUD、保留富文本结构的块级精准读写、白板与只读资料接口，以及支持全部 13 种可写列（含 `image` 自动补 `id`、`progress`、`attachment`、两步建表）的表格数据库工具。
+
 ## 1.1.0
 
 ### 安全与可靠性修复（对应 Issue #1）

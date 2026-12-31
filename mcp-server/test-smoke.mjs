@@ -167,10 +167,10 @@ try {
   const initRes = await client.call("initialize", {
     protocolVersion: "2024-11-05",
     capabilities: {},
-    clientInfo: { name: "smoke", version: "1.1.0" },
+    clientInfo: { name: "smoke", version: "1.1.1" },
   }).promise;
   assert.equal(initRes.result.serverInfo.name, "tau-notes-mcp");
-  assert.equal(initRes.result.serverInfo.version, "1.1.0");
+  assert.equal(initRes.result.serverInfo.version, "1.1.1");
   client.notify("notifications/initialized", {});
 
   const listRes = await client.call("tools/list", {}).promise;

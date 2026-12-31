@@ -8,7 +8,7 @@ Once set up, you can use natural language to **search/edit notes, generate flash
 | Area | What Your AI Can Do |
 | :--- | :--- |
 | **Notes & Knowledge Base** | Search, read, create, block-level edit (preserving rich-text formatting), move, and delete articles, cards, and project docs |
-| **Native Flashcards** | Manage decks, create single/batch Q&A, choice, true/false, and cloze (`{{c1::answer}}`) cards, and assist with reviews |
+| **Native Flashcards** | Manage decks and create single/batch Q&A, choice, true/false, and cloze (`{{c1::answer}}`) cards (card reading and review actions pending Plugin Center permission rollout) |
 | **Calendar & Todos** | Manage calendars, events, todo lists, tasks, completion toggles, and recurrence rules |
 | **Data Tables** | Create tables (all 13 writable column types including image, progress, attachment), edit rows, columns, and views |
 | **Whiteboards & Read-Only Sources** | List/create/delete whiteboards, and inspect notebooks, materials/highlights, and AI chat session metadata |
@@ -35,7 +35,7 @@ Open **AI → Tau MCP Bridge** in the Tau sidebar:
 Copy and send the prompt below to **Cursor / Claude Code / Codex / Antigravity** (or any MCP-capable coding agent) to configure everything automatically:
 
 ~~~text
-Please connect my local Tau Notes MCP server (Tau MCP Bridge v1.1.0) by following these steps:
+Please connect my local Tau Notes MCP server (Tau MCP Bridge v1.1.1) by following these steps:
 1. Check my local Node.js version (requires >= 22.13; let me know if I need to upgrade).
 2. Download the zero-dependency MCP stdio server script to a stable local path (create directories if needed):
    - URL: https://raw.githubusercontent.com/671823825/tau-mcp-bridge/main/mcp-server/index.mjs
@@ -90,7 +90,7 @@ Download [mcp-server/index.mjs](https://raw.githubusercontent.com/671823825/tau-
 - **Localhost only**: Binds strictly to `127.0.0.1` (default port `27124`, auto-increments on conflict), requires a random Bearer token, and restricts `~/.editor/tau-mcp-bridge.json` to current-user read/write permissions.
 - **Safe writes**: Full-body `replaceAll` requires a matching `contentRevision`; writes support `requestId` deduplication and cancellation; deleted notes can be restored within 7 days in Tau plugin details (**table deletions are permanent**).
 - **Connection or permission errors**: Make sure Tau is open, then open **Tau MCP Bridge** in the sidebar to reconnect or grant missing permission groups.
-- **Known limitation (Tau 0.79.4)**: `tau_update_whiteboard` cannot modify metadata on newly created document-session whiteboards yet; edit those in Tau directly (list/create/delete work normally).
+- **Known limitation (Tau 0.79.4)**: `tau_update_whiteboard` cannot modify metadata on newly created document-session whiteboards yet; edit those in Tau directly (list/create/delete work normally). Flashcard reading and review scoring (`flashcards:readCards` / `flashcards:review`) are paused until Tau Plugin Center rolls out those permissions (deck management and card creation work normally).
 
 ---
 

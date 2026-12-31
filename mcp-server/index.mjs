@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 const DEFAULT_CONFIG_PATH = path.join(os.homedir(), ".editor", "tau-mcp-bridge.json");
-const SERVER_VERSION = "1.1.0";
+const SERVER_VERSION = "1.1.1";
 const DIRECTORY_COLORS = [
   "berry-red",
   "red",
@@ -462,7 +462,7 @@ const TOOLS = [
   ),
   tool(
     "tau_list_flashcards",
-    "查询闪卡列表（0.83.0 flashcards:readCards）。",
+    "查询闪卡列表（待 Tau 插件中心开放对应权限后启用）。",
     {
       deckId: N("按卡组过滤（可选）"),
       statuses: A("按状态过滤：new/learning/review/suspended"),
@@ -473,13 +473,13 @@ const TOOLS = [
   ),
   tool(
     "tau_get_flashcard",
-    "按 cardId 读取单张闪卡详情与复习进度 revision。",
+    "按 cardId 读取单张闪卡详情与复习进度 revision（待 Tau 插件中心开放对应权限后启用）。",
     { cardId: N("闪卡 ID") },
     ["cardId"],
   ),
   tool(
     "tau_get_flashcard_review_queue",
-    "获取待复习闪卡队列。",
+    "获取待复习闪卡队列（待 Tau 插件中心开放对应权限后启用）。",
     {
       deckId: N("限定卡组 ID（可选）"),
       limit: I("返回条数上限", { minimum: 1, maximum: 200 }),
@@ -487,13 +487,13 @@ const TOOLS = [
   ),
   tool(
     "tau_preview_flashcard_review",
-    "预览某张闪卡在 again / hard / good / easy 四档评分下的下次复习时间。",
+    "预览某张闪卡在 again / hard / good / easy 四档评分下的下次复习时间（待 Tau 插件中心开放对应权限后启用）。",
     { cardId: N("闪卡 ID") },
     ["cardId"],
   ),
   tool(
     "tau_submit_flashcard_review",
-    "提交一次闪卡复习评分（建议传入读取时的 expectedRevision 防并发覆盖）。返回 undoToken 供撤销。",
+    "提交一次闪卡复习评分（建议传入读取时的 expectedRevision 防并发覆盖）。返回 undoToken 供撤销（待 Tau 插件中心开放对应权限后启用）。",
     {
       cardId: N("闪卡 ID"),
       rating: { type: "string", enum: ["again", "hard", "good", "easy"], description: "复习评分" },
@@ -503,7 +503,7 @@ const TOOLS = [
   ),
   tool(
     "tau_undo_flashcard_review",
-    "使用 submit_flashcard_review 返回的 undoToken 撤销刚才的复习评分。",
+    "使用 submit_flashcard_review 返回的 undoToken 撤销刚才的复习评分（待 Tau 插件中心开放对应权限后启用）。",
     { undoToken: S("撤销令牌") },
     ["undoToken"],
   ),

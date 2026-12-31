@@ -44,8 +44,8 @@ export const PERMISSION_GROUPS: readonly PermissionGroup[] = [
   {
     id: "flashcards",
     label: "原生闪卡",
-    description: "卡组读写、制卡、查询闪卡以及提交/撤销复习评分。",
-    permissions: ["flashcards:read", "flashcards:write", "flashcards:readCards", "flashcards:review"],
+    description: "卡组查询/创建与单张/批量制作原生闪卡（读卡与复习权限待 Tau 插件中心开放后恢复）。",
+    permissions: ["flashcards:read", "flashcards:write"],
   },
   {
     id: "schedule",
