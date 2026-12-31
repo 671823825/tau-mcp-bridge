@@ -9,11 +9,11 @@ importers:
   .:
     dependencies:
       '@tau/plugins':
-        specifier: npm:@xiongtao.xt/tau-plugins@0.76.0
-        version: '@xiongtao.xt/tau-plugins@0.76.0(@aws-sdk/credential-provider-node@3.972.101)(@smithy/signature-v4@5.7.6)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)(slate-dom@0.147.3(slate@0.126.2))(ws@8.23.1)'
+        specifier: npm:@xiongtao.xt/tau-plugins@0.83.0
+        version: '@xiongtao.xt/tau-plugins@0.83.0(@aws-sdk/credential-provider-node@3.972.101)(@smithy/signature-v4@5.7.6)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)(slate-dom@0.147.3(slate@0.126.2))(ws@8.23.1)'
       '@tau/ui':
-        specifier: npm:@xiongtao.xt/tau-ui@0.9.0
-        version: '@xiongtao.xt/tau-ui@0.9.0(react-dom@19.2.0(react@19.2.0))(react@19.2.0)'
+        specifier: npm:@xiongtao.xt/tau-ui@0.10.0
+        version: '@xiongtao.xt/tau-ui@0.10.0(react-dom@19.2.0(react@19.2.0))(react@19.2.0)'
       react:
         specifier: 19.2.0
         version: 19.2.0
@@ -418,14 +418,14 @@ packages:
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
 
-  '@xiongtao.xt/tau-plugins@0.76.0':
-    resolution: {integrity: sha512-0qt0mYjrqbDXkKLt+0b/dOsqO9stb7A7QJXIQUVzuSZncJkNnhM4k73/P+3jxs7xtibTBfq6VI6AumK4D3ng6Q==}
+  '@xiongtao.xt/tau-plugins@0.83.0':
+    resolution: {integrity: sha512-P8sZWF3gyQKmUAQTAXwxKexsAlB39Ysu78dmP7q7gQQL5I3bybhnbDdJ5ch9fKHQIKo8YKIwJ3zQtFouNwCKnA==}
     peerDependencies:
       react: 19.2.0
       react-dom: 19.2.0
 
-  '@xiongtao.xt/tau-ui@0.9.0':
-    resolution: {integrity: sha512-thctxBVcUexafE8AfTo7cWGclVraVYGWuoHsef4z/JAww9ZgTjKo57l803Rzmgx7UbT2GEbCR1HojkIdfGJ7xQ==}
+  '@xiongtao.xt/tau-ui@0.10.0':
+    resolution: {integrity: sha512-S0HSSc5iBw2ihqRuZVNCXPuh2/P+FuKd+QDleoWE0UXrCu641C9YzDp7jvu+1gfJLBVq6Xa+qzpxjpxcC9mFqw==}
     peerDependencies:
       react: 19.2.0
       react-dom: 19.2.0
@@ -852,6 +852,12 @@ packages:
       utf-8-validate:
         optional: true
 
+  y-protocols@1.0.7:
+    resolution: {integrity: sha512-YSVsLoXxO67J6eE/nV4AtFtT3QEotZf5sK5BHxFBXso7VDUT3Tx07IfA6hsu5Q5OmBdMkQVmFZ9QOA7fikWvnw==}
+    engines: {node: '>=16.0.0', npm: '>=8.0.0'}
+    peerDependencies:
+      yjs: ^13.0.0
+
   yaml@2.9.0:
     resolution: {integrity: sha512-2AvhNX3mb8zd6Zy7INTtSpl1F15HW6Wnqj0srWlkKLcpYl/gMIMJiyuGq2KeI2YFxUPjdlB+3Lc10seMLtL4cA==}
     engines: {node: '>= 14.6'}
@@ -897,7 +903,7 @@ snapshots:
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.42.0
       '@smithy/fetch-http-handler': 5.8.1
-      '@smithy/node-http-handler': 4.12.1
+      '@smithy/node-http-handler': 4.14.2
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
@@ -1340,7 +1346,7 @@ snapshots:
 
   '@types/unist@3.0.3': {}
 
-  '@xiongtao.xt/tau-plugins@0.76.0(@aws-sdk/credential-provider-node@3.972.101)(@smithy/signature-v4@5.7.6)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)(slate-dom@0.147.3(slate@0.126.2))(ws@8.23.1)':
+  '@xiongtao.xt/tau-plugins@0.83.0(@aws-sdk/credential-provider-node@3.972.101)(@smithy/signature-v4@5.7.6)(react-dom@19.2.0(react@19.2.0))(react@19.2.0)(slate-dom@0.147.3(slate@0.126.2))(ws@8.23.1)':
     dependencies:
       '@earendil-works/pi-coding-agent': 1.5.2(@aws-sdk/credential-provider-node@3.972.101)(@smithy/signature-v4@5.7.6)(ws@8.23.1)
       '@types/mdast': 4.0.4
@@ -1354,6 +1360,7 @@ snapshots:
       slate-history: 0.113.1(slate@0.126.2)
       slate-react: 0.126.4(react-dom@19.2.0(react@19.2.0))(react@19.2.0)(slate-dom@0.147.3(slate@0.126.2))(slate@0.126.2)
       unified: 11.0.5
+      y-protocols: 1.0.7(yjs@13.6.32)
       yjs: 13.6.32
       zustand: 4.5.7(@types/react@19.2.0)(react@19.2.0)
     transitivePeerDependencies:
@@ -1370,7 +1377,7 @@ snapshots:
       - ws
       - zod
 
-  '@xiongtao.xt/tau-ui@0.9.0(react-dom@19.2.0(react@19.2.0))(react@19.2.0)':
+  '@xiongtao.xt/tau-ui@0.10.0(react-dom@19.2.0(react@19.2.0))(react@19.2.0)':
     dependencies:
       '@types/react': 19.2.0
       '@types/react-dom': 19.2.0(@types/react@19.2.0)
@@ -1771,6 +1778,11 @@ snapshots:
       isexe: 2.0.0
 
   ws@8.23.1: {}
+
+  y-protocols@1.0.7(yjs@13.6.32):
+    dependencies:
+      lib0: 0.2.120
+      yjs: 13.6.32
 
   yaml@2.9.0: {}
 

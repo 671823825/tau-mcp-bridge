@@ -1,6 +1,6 @@
 {
   "name": "tau-mcp-bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -10,12 +10,12 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node mcp-server/test-smoke.mjs",
+    "test": "node mcp-server/test-smoke.mjs && node test/bridge.test.mjs",
     "build": "pnpm check && node build.mjs"
   },
   "dependencies": {
-    "@tau/plugins": "npm:@xiongtao.xt/tau-plugins@0.76.0",
-    "@tau/ui": "npm:@xiongtao.xt/tau-ui@0.9.0",
+    "@tau/plugins": "npm:@xiongtao.xt/tau-plugins@0.83.0",
+    "@tau/ui": "npm:@xiongtao.xt/tau-ui@0.10.0",
     "react": "19.2.0",
     "react-dom": "19.2.0"
   },

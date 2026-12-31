@@ -1,51 +1,101 @@
-# Tau MCP 桥接
+# Tau MCP 桥接（Tau MCP Bridge）
 
-在本地回环地址 `127.0.0.1` 提供轻量的令牌鉴权 HTTP 桥接服务，配合配套零依赖 Stdio MCP Server（`mcp-server/index.mjs`），让外部 AI 编程助手与 MCP 客户端（如 Claude Desktop、Cursor、Antigravity 等）可以安全地检索、读取、创建并更新你当前正在打开的 Tau 资料库内容。
+把你的 **Tau 本地资料库** 安全接入外部 AI 工具（Claude Desktop、Cursor、Codex、Antigravity 等）。  
+配好后，你可以直接用自然语言让 AI 帮你**查笔记、改文章、做闪卡、排日程、记待办、维护表格数据库**，所有数据仅在本机回环通信，不经过第三方服务器。
 
-## 功能亮点
+## 能做什么
 
-通过标准 MCP 协议向上游 AI 客户端暴露 14 个资料库工具：
+| 场景 | AI 可以帮你做的事 |
+| :--- | :--- |
+| **笔记与知识库** | 检索、读取、新建、局部块级精准编辑（保留原有排版格式）、移动与删除文章 / 卡片 / 项目文档 |
+| **原生闪卡复习** | 建卡组、批量生成问答 / 选择 / 判断 / 填空（`{{c1::答案}}`）闪卡、查卡与辅助复习评分 |
+| **日历与待办** | 管理日历与日程、待办清单与任务、切换完成态与重复规则 |
+| **表格数据库** | 建表（支持图片 / 进度 / 附件等全部 13 种可写列）、增改删行、管理列与视图 |
+| **白板与只读资料** | 读写白板列表与新建/删除，查看 Notebook 资料清单、划线/剪藏材料与对话列表 |
 
-- **连接诊断**：`tau_ping`（检查桥接连通性、工作区 ID 与授权状态）
-- **文章管理**：`tau_list_articles`、`tau_get_article`、`tau_create_article`、`tau_update_article`
-- **卡片笔记**：`tau_list_cards`、`tau_create_card`
-- **项目与文档树**：`tau_list_projects`、`tau_create_project`、`tau_get_project_tree`、`tau_create_project_doc`、`tau_get_project_doc`、`tau_update_project_doc`
-- **全文与标签检索**：`tau_search_notes`
+> **要求**：Tau 桌面版 **≥ 0.79.4** · 本机 **Node.js ≥ 22.13** · 使用时保持 Tau 处于打开状态。
 
-## 快速开始
+---
 
-### 1. 在 Tau 中启用并授权
+## 快速上手（3 步）
 
-1. 在 Tau 插件中心安装并启用 **Tau MCP 桥接**。
-2. 首次启动时如弹窗询问**本机后台运行权限**，点击允许。
-3. 打开左侧边栏「AI」分组下的 **「Tau MCP 桥接」** 页面，点击一次 **「授予全部读写权限」**（也可按需只在 Tau 数据授权弹窗中开启部分权限）。
+### 第 1 步：在 Tau 中启用插件
 
-### 2. 在外部 MCP 客户端中接入
+1. 在 Tau「插件中心」安装并启用 **Tau MCP 桥接**。
+2. 首次启用弹出**「本机后台运行权限」**时，点击 **允许**。
 
-从插件源码仓库获取配套的零依赖 MCP Server 脚本 `mcp-server/index.mjs`（需 Node.js >= 22.13），并在你的 MCP 客户端配置文件中添加如下服务配置（将 `/path/to/tau-mcp-bridge/mcp-server/index.mjs` 替换为本机实际路径）：
+### 第 2 步：授予资料库权限
+
+打开 Tau 左侧边栏 **「AI → Tau MCP 桥接」** 页面：
+- 确认状态显示 **`监听 127.0.0.1:27124 · 前端执行器已就绪`**；
+- 按需要点击单个分组的 **「授权本组」**，或直接点 **「一键授予全部权限」**。
+
+### 第 3 步：复制下方提示词发给你的 AI 工具（自动配置）
+
+把下面整段话直接复制发给 **Cursor / Claude Code / Codex / Antigravity** 等支持 MCP 的 Agent 工具，它会自动帮你完成安装与配置：
+
+~~~text
+请帮我接入本地 Tau 笔记的 MCP 服务（Tau MCP Bridge v1.1.0），按以下步骤执行：
+1. 检查本机 Node.js 版本（需要 >= 22.13，如不足请提醒我升级）。
+2. 从 GitHub 下载零依赖 MCP 脚本到本地固定位置（不存在目录请自动创建）：
+   - 下载地址：https://raw.githubusercontent.com/671823825/tau-mcp-bridge/main/mcp-server/index.mjs
+   - 保存路径：~/.editor/tau-mcp-server/index.mjs（Windows 为 C:\Users\<我的用户名>\.editor\tau-mcp-server\index.mjs）
+3. 在你当前工具的 MCP 配置文件中添加名为 `tau-notes` 的 stdio 服务：
+   {
+     "mcpServers": {
+       "tau-notes": {
+         "command": "node",
+         "args": ["<上一步保存的 index.mjs 绝对路径>"]
+       }
+     }
+   }
+4. 检查本机配置文件 `~/.editor/tau-mcp-bridge.json` 是否存在；如不存在，提醒我先打开 Tau 并启用「Tau MCP 桥接」插件及后台权限。
+5. 完成后告诉我如何重载/重启当前工具使 MCP 生效，并在生效后帮我调用一次 `tau_ping` 验证连接和权限状态。
+~~~
+
+<details>
+<summary>如果你习惯手动配置 MCP JSON，点此展开</summary>
+
+先下载 [mcp-server/index.mjs](https://raw.githubusercontent.com/671823825/tau-mcp-bridge/main/mcp-server/index.mjs) 到本地任意固定路径，再在 MCP 客户端配置文件中加入：
 
 ```json
 {
   "mcpServers": {
     "tau-notes": {
       "command": "node",
-      "args": ["/path/to/tau-mcp-bridge/mcp-server/index.mjs"]
+      "args": ["/你的路径/index.mjs"]
     }
   }
 }
 ```
 
-配置完成后刷新 MCP 连接，保持需要写入的 Tau 资料库窗口处于打开状态即可使用。
+</details>
 
-## 权限与安全说明
+---
 
-- **数据权限**：插件申请 `articles`、`cards`、`projects`、`documents` 的读写权限，用于响应外部 MCP 客户端的查询、新建与更新请求；所有读写均经 Tau 官方数据接口执行并遵循工作区并发版本校验。
-- **本机后台网络（`network`）**：仅绑定本机回环地址 `127.0.0.1`（默认端口 `27124`），不监听局域网或公网，不向任何第三方服务器发送数据。
-- **本机后台文件读取/写入（`filesystem`）**：仅用于向当前用户目录 `~/.editor/tau-mcp-bridge.json` 写入监听端口、工作区标识及随机生成的 48 位十六进制 Bearer Token，供本机 MCP Server 读取并完成请求鉴权。
-- **令牌轮换**：可在插件状态页随时点击「轮换访问令牌」作废旧令牌。
+## 配置完成后的后续步骤
 
-## 常见问题
+1. **重载 MCP 客户端**：保存配置后重启你的 AI 工具（或在设置中刷新 MCP 服务列表），确认出现 `tau_*` 工具（共 79 个）。
+2. **先做一次连通测试**：直接对 AI 说 **「调用 `tau_ping` 检查 Tau 连接和权限」**，看到 `connected: true` 即可正常使用。
+3. **直接用自然语言开始用**，例如：
+   - *“帮我在 Tau 里搜一下关于项目复盘的笔记，把第三节补充两条结论”*
+   - *“根据我刚才那篇文章，在「考研」卡组里生成 10 张填空和问答闪卡”*
+   - *“把本周学习计划写成 Tau 待办，并把周五晚上的复盘加到日历里”*
+   - *“在 Tau 建一张素材表，包含名称、封面图片和完成进度三列”*
 
-- **提示「Tau 插件前端尚未连接」**：请确认需要操作的 Tau 资料库窗口处于打开状态，且已启用本插件并允许后台运行。
-- **提示「缺少 Tau 数据访问授权」**：在左侧边栏打开「Tau MCP 桥接」页面，点击「授予全部读写权限」即可。
-- **默认端口 27124 被占用怎么办**：后台会自动向上顺延最多 10 个端口并将实际端口写入 `~/.editor/tau-mcp-bridge.json`，无需手动修改配置。
+---
+
+## 安全与常见问题
+
+- **仅限本机回环**：后台只监听 `127.0.0.1`（默认端口 `27124`，冲突自动顺延），所有请求校验随机 Bearer Token，连接文件 `~/.editor/tau-mcp-bridge.json` 自动收紧为仅当前用户可读写。
+- **防误覆盖与防重复**：整篇替换正文强制校验修订号防并发覆盖；写入支持 `requestId` 去重与取消；删除的笔记可在 Tau 插件详情页 7 天内恢复（**数据表删除不可恢复**）。
+- **提示「无法连接」或「权限不足」**：确认 Tau 窗口处于打开状态，打开侧边栏「Tau MCP 桥接」页点一次 **「连接后台 / 刷新状态」** 或补授对应分组权限。
+- **已知限制（Tau 0.79.4）**：新版文档会话白板暂不支持通过 `tau_update_whiteboard` 修改元信息，需在 Tau 内直接编辑；新增/列表/删除不受影响。
+
+---
+
+## 意见反馈与 Bug 提交
+
+- **常规建议 / Bug 反馈**：欢迎在 GitHub 仓库提交 Issue，附上 Tau 版本、报错信息及复现步骤：  
+  https://github.com/671823825/tau-mcp-bridge/issues
+- **紧急联系**：如有紧急功能需求或严重影响使用的问题，可邮件联系671823825@qq.com。会视情况应急修复。

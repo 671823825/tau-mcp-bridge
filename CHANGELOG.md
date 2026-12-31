@@ -1,5 +1,27 @@
 # 更新日志
 
+## 1.1.0
+
+### 安全与可靠性修复（对应 Issue #1）
+
+- **并发修订保护**：`tau_update_article` / `tau_update_card` / `tau_update_project_doc` / `tau_content_edit` 整篇替换（`replaceAll`）强制要求传入读取时获得的 `contentRevision` 并直接执行条件写入，严禁静默覆盖并发修改；其余模式也支持传入 `expectedRevision` / `contentRevision`。
+- **写前严格枚举校验**：显式传入未知 `mode` / `operation` / `scope` / `sort` / `rating` 等枚举值时，在任何元数据或正文写入发生前立即报错（禁止静默退化为整篇替换）。
+- **令牌配置文件权限收紧与原子写**：`~/.editor/tau-mcp-bridge.json` 改为「同目录临时文件 → 收紧权限 → 原子 `rename` 覆盖」；Unix 下强设文件 `0o600`（包含已有旧文件），Windows 下通过 `icacls` 移除继承并仅授予当前用户读写权限。
+- **超时 `unknown` 语义、取消传递与幂等去重**：后台超时返回 `outcome: "unknown"`（不误报为未写入）并向前端发送 `bridge.cancel`；MCP Server 转发 `notifications/cancelled` 至 `POST /cancel`；新增 `tau_check_request` 查询后台请求账本；所有写入支持 `requestId` 幂等去重与参数指纹冲突检测（409）。
+
+### 新增功能（Issue #2、Issue #3 与方案 B 全能力）
+
+- **依赖升级**：升级至 `@xiongtao.xt/tau-plugins@0.83.0` 与 `@xiongtao.xt/tau-ui@0.10.0`，最低桌面版要求 `0.79.4`。
+- **原生闪卡全能力（Issue #2 + 0.83.0）**：新增卡组读写、单张/批量创建（`prompt`/`detail` 支持直接传字符串自动转 Slate 节点）、查询闪卡、待复习队列、复习预览、提交复习与撤销。
+- **日历与待办全能力（Issue #3）**：新增日历目录与日程、待办清单与条目的完整增删改查、完成状态切换、重复规则与周期实例状态更新。
+- **笔记/文档/白板/只读资料补齐**：新增卡片读改删、文章/项目/文档删改移、白板 CRUD、Notebook/资料/对话只读查询，以及保留富文本格式与 `contracts` 的块级精准读写（`tau_content_read` / `tau_content_edit`）。
+- **表格数据库完整能力（方案 B）**：覆盖全部 13 种可写列（新增 `image`、`progress`、`attachment`），自动为 `image` 每项补齐唯一 `id` 并剔除空 URL；`tau_table_create` 在含扩展列时自动执行两步建表（先以基础列建表，再经 `data-table:apply-changes` 追加扩展列与初始行）。
+- **按功能域分组授权页**：状态页按「笔记与文档 / 白板 / 闪卡 / 日历与待办 / 只读资料」分组展示权限状态，支持一键全授或按组授权，并实时显示表格数据库通道状态。
+
+### 已知宿主限制（Tau 0.79.4）
+
+- `tau_update_whiteboard`：Tau `0.79.4` 已将新建白板升级为文档会话模型，其宿主 `whiteboards.update` 会返回 `WHITEBOARD_DOCUMENT_WRITE_REQUIRED`（本插件已转换为清晰中文提示）；待 Tau 宿主升级开放文档会话白板元信息写入后即可自动生效。
+
 ## 1.0.0
 
 - 初始发布：在侧边栏「AI」分组提供「Tau MCP 桥接」状态与权限管理页面。
