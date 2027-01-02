@@ -1,6 +1,6 @@
 import type { JsonValue } from "@tau/plugins";
 import type { ActionHandler } from "../lib/types";
-import { assertPermissionsGranted, optBool, optLimit, optStr, reqId } from "../lib/validation";
+import { assertPermissionsGranted, optLimit, optStr, reqId } from "../lib/validation";
 
 export const readonlyActions: Record<string, ActionHandler> = {
   async list_notebooks({ plugin }, params) {
@@ -35,7 +35,6 @@ export const readonlyActions: Record<string, ActionHandler> = {
       cursor: optStr(params, "cursor"),
       limit: optLimit(params, 50),
     });
-    void optBool;
     return { items: page.items, cursor: page.cursor ?? null } as unknown as JsonValue;
   },
 };

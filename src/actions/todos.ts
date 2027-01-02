@@ -20,6 +20,7 @@ import {
   optNum,
   optRevision,
   optStr,
+  optStrAllowEmpty,
   optTags,
   reqBool,
   reqId,
@@ -143,12 +144,15 @@ export const todoActions: Record<string, ActionHandler> = {
     const parentId = optNullableStr(params, "parentId");
     const listId = optStr(params, "listId");
     const reminders = optTodoReminders(params);
-    const description =
-      typeof params.description === "string" ? { markdown: params.description } : undefined;
-    const recurrence =
-      params.recurrence && typeof params.recurrence === "object"
-        ? (params.recurrence as PluginTodoInput["recurrence"])
-        : undefined;
+    const descriptionRaw = optStrAllowEmpty(params, "description");
+    const description = descriptionRaw !== undefined ? { markdown: descriptionRaw } : undefined;
+    let recurrence: PluginTodoInput["recurrence"] | undefined;
+    if (params.recurrence !== undefined) {
+      if (!params.recurrence || typeof params.recurrence !== "object" || Array.isArray(params.recurrence)) {
+        throw new Error("参数 'recurrence' 必须为重复规则对象");
+      }
+      recurrence = params.recurrence as PluginTodoInput["recurrence"];
+    }
 
     const input: PluginTodoInput = {
       title,
@@ -238,7 +242,13 @@ export const todoActions: Record<string, ActionHandler> = {
     await assertPermissionsGranted(plugin, ["todos:read", "todos:write"]);
     const id = reqId(params);
     const effectiveFrom = reqStr(params, "effectiveFrom");
-    const rule = params.rule === null ? null : params.rule;
+    if (
+      params.rule !== null &&
+      (!params.rule || typeof params.rule !== "object" || Array.isArray(params.rule))
+    ) {
+      throw new Error("参数 'rule' 必填，必须为重复规则对象或 null（传 null 表示清除重复规则）");
+    }
+    const rule = params.rule;
     const expectedRevision = optRevision(params, "expectedRevision");
     const existing = await plugin.data.todos.get(id);
     if (!existing) throw new Error(`未找到待办：${id}`);

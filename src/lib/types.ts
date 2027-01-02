@@ -1,11 +1,52 @@
 import type { JsonValue, PluginContext, PluginPermission } from "@tau/plugins";
+import type { FrontendExecutionRegistry } from "./idempotency";
 
 export type ActionParams = Record<string, unknown>;
+
+export interface ActionResumeState {
+  createdCount?: number;
+  createdIndices?: number[];
+  cards?: JsonValue[];
+}
 
 export interface ActionExecutionContext {
   plugin: PluginContext;
   signal: AbortSignal;
   requestId?: string;
+  registry?: FrontendExecutionRegistry;
+  resumeState?: ActionResumeState;
+}
+
+/**
+ * 表示多步写操作中已有部分状态提交成功，后续步骤失败或被中断。
+ * - resumable=true：允许调用方使用相同 requestId 与相同参数继续补建剩余项（如批量制卡断点续建，绝不重复创建已成功项）。
+ * - resumable=false：已产生不可自动回滚的部分提交（如元数据已写但正文失败且回滚失败），禁止盲目重放，需先重新读取核实状态。
+ */
+export class PartialCommitError extends Error {
+  readonly code = "PARTIAL_COMMIT";
+  readonly partialResult: JsonValue;
+  readonly resumable: boolean;
+
+  constructor(
+    message: string,
+    partialResult: JsonValue,
+    options?: { resumable?: boolean },
+  ) {
+    super(message);
+    this.name = "PartialCommitError";
+    this.partialResult = partialResult;
+    this.resumable = Boolean(options?.resumable);
+  }
+}
+
+export function isPartialCommitError(err: unknown): err is PartialCommitError {
+  return (
+    err instanceof PartialCommitError ||
+    (err instanceof Error &&
+      err.name === "PartialCommitError" &&
+      (err as { code?: unknown }).code === "PARTIAL_COMMIT" &&
+      "partialResult" in err)
+  );
 }
 
 export interface PermissionGroup {

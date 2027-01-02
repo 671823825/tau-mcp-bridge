@@ -29,7 +29,7 @@ jobs:
           node-version: "22"
       - uses: pnpm/action-setup@v5
 
-      - name: 校验版本与标签
+      - name: 校验版本、标签与固定脚本引用
         id: package
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -38,9 +38,20 @@ jobs:
           import { readFileSync, appendFileSync } from "node:fs";
           const manifest = JSON.parse(readFileSync("manifest.json", "utf8"));
           const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+          const mcpSrc = readFileSync("mcp-server/index.mjs", "utf8");
           const version = process.env.RELEASE_TAG.replace(/^v/, "");
           if (version !== manifest.version || version !== pkg.version)
             throw new Error("tag、manifest.json和package.json的版本必须一致（tag可带v前缀）");
+          const verMatch = mcpSrc.match(/const SERVER_VERSION = "([^"]+)"/);
+          if (!verMatch || verMatch[1] !== version)
+            throw new Error(`mcp-server/index.mjs SERVER_VERSION (${verMatch?.[1]}) 必须与发布版本 ${version} 一致`);
+          for (const readmePath of ["README.md", "README.en-US.md"]) {
+            const text = readFileSync(readmePath, "utf8");
+            if (/(?:refs\/heads\/)?(?:main|master|HEAD)\/mcp-server\/index\.mjs/i.test(text))
+              throw new Error(`${readmePath} 不得指向浮动分支或 HEAD 下载 MCP 脚本`);
+            if (!text.includes(`/tau-mcp-bridge/v${version}/mcp-server/index.mjs`))
+              throw new Error(`${readmePath} 必须固定引用标签 v${version} 的 MCP 脚本地址`);
+          }
           appendFileSync(process.env.GITHUB_OUTPUT,
             `archive=dist/${manifest.id}-${manifest.version}.zip\nprerelease=${version.includes("-")}\nversion=${version}\n`);
           NODE
@@ -52,7 +63,19 @@ jobs:
       - name: 构建插件
         run: pnpm build
 
-      - name: 发布 ZIP 到 GitHub Release
+      - name: 生成固定版本 MCP 脚本与校验和
+        env:
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          cp mcp-server/index.mjs "dist/tau-mcp-server-v${VERSION}.mjs"
+          (
+            cd dist
+            sha256sum "$(basename "$ARCHIVE")" "tau-mcp-server-v${VERSION}.mjs" > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+
+      - name: 发布 ZIP 与固定版本 MCP 脚本到 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -62,11 +85,15 @@ jobs:
           VERSION: ${{ steps.package.outputs.version }}
         run: |
           test -f "$ARCHIVE"
+          MCP_ASSET="dist/tau-mcp-server-v${VERSION}.mjs"
+          SUMS_ASSET="dist/SHA256SUMS.txt"
+          test -f "$MCP_ASSET"
+          test -f "$SUMS_ASSET"
           # 发布说明取 CHANGELOG.md 中「## 版本号」小节，与插件中心的更新日志一致
           awk -v heading="## $VERSION" '$0 == heading { found = 1; next } /^## / && found { exit } found' \
             CHANGELOG.md 2>/dev/null | sed '/./,$!d' > release-notes.md || true
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$ARCHIVE" --clobber
+            gh release upload "$RELEASE_TAG" "$ARCHIVE" "$MCP_ASSET" "$SUMS_ASSET" --clobber
             if [ -s release-notes.md ]; then gh release edit "$RELEASE_TAG" --notes-file release-notes.md; fi
           else
             args=(--verify-tag --title "$RELEASE_TAG")
@@ -78,7 +105,7 @@ jobs:
             if [ "$PRERELEASE" = "true" ]; then
               args+=(--prerelease)
             fi
-            gh release create "$RELEASE_TAG" "$ARCHIVE" "${args[@]}"
+            gh release create "$RELEASE_TAG" "$ARCHIVE" "$MCP_ASSET" "$SUMS_ASSET" "${args[@]}"
           fi
 
       - name: 提交到 Tau 插件中心

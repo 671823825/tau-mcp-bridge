@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 import crypto from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const DEFAULT_CONFIG_PATH = path.join(os.homedir(), ".editor", "tau-mcp-bridge.json");
-const SERVER_VERSION = "1.1.1";
+const DEFAULT_BRIDGE_DIR = path.join(os.homedir(), ".editor", "tau-mcp-bridge");
+const LEGACY_CONFIG_PATH = path.join(os.homedir(), ".editor", "tau-mcp-bridge.json");
+const SERVER_VERSION = "1.2.0";
+const HEALTH_PROBE_TIMEOUT_MS = 1500;
+const RECENT_TARGET_TTL_MS = 60_000;
+const MAX_RECENT_TARGETS = 200;
 const DIRECTORY_COLORS = [
   "berry-red",
   "red",
@@ -46,17 +50,33 @@ const tool = (name, description, properties, required = [], action = name.replac
 });
 
 const TOOLS = [
-  /* ---------------- 诊断与请求状态核实 ---------------- */
+  /* ---------------- 诊断、多资料库隔离绑定与请求状态核实 ---------------- */
   tool(
     "tau_ping",
-    "检查 Tau 桌面端桥接服务连接状态、当前资料库 ID、权限授权情况以及表格数据库通道状态。",
+    "检查当前绑定的 Tau 桌面端资料库桥接连接状态、资料库 ID 与权限授权情况；若检测到多个在线资料库且尚未绑定，将列出候选资料库供选择。",
     {},
     [],
     "ping",
   ),
   tool(
+    "tau_list_workspaces",
+    "扫描并列出本机所有在线的 Tau 资料库桥接实例及其当前会话绑定状态（用于多资料库隔离场景）。",
+    {},
+    [],
+    "list_workspaces",
+  ),
+  tool(
+    "tau_select_workspace",
+    "显式将当前 MCP 会话绑定到指定 workspaceId 的 Tau 资料库。绑定后，后续连续操作均固定路由至该资料库，绝不会静默切换到其他资料库。",
+    {
+      workspaceId: S("要绑定的目标 Tau 资料库 ID（可通过 tau_list_workspaces 获取）"),
+    },
+    ["workspaceId"],
+    "select_workspace",
+  ),
+  tool(
     "tau_check_request",
-    "当写操作因超时返回 [OUTCOME: UNKNOWN] 时，查询后台请求账本确认原请求的最新执行状态（pending / completed / failed / unknown / cancelled）及结果。",
+    "当写操作因超时或中断返回 [OUTCOME: UNKNOWN] 或 [OUTCOME: PARTIAL_COMMIT] 时，查询目标资料库后台账本确认最新执行状态（pending / completed / partial / failed / unknown / cancelled）及已提交明细。",
     {
       requestId: S("原请求使用的 requestId 或错误消息中返回的 rpcId"),
     },
@@ -64,7 +84,7 @@ const TOOLS = [
     "check_request",
   ),
 
-  /* ---------------- 文章（兼容旧 14 工具） ---------------- */
+  /* ---------------- 文章 ---------------- */
   tool(
     "tau_list_articles",
     "列出 Tau 当前资料库中的文章列表（支持按标签过滤、分页和排序）。",
@@ -94,7 +114,7 @@ const TOOLS = [
   ),
   tool(
     "tau_update_article",
-    "更新 Tau 已有文章的标题、标签、置顶状态或 Markdown 正文。mode 支持 replaceAll（必须传 contentRevision 防止并发覆盖）、append、prepend、replaceText（需传 find）。非法 mode 会在任何写入发生前报错。",
+    "更新 Tau 已有文章的标题、标签、置顶状态或 Markdown 正文。mode 支持 replaceAll（必须传 contentRevision 防止并发覆盖）、append、prepend、replaceText（需显式传 mode='replaceText'、非空 find 与非空 markdown；删除文本请改用 tau_content_edit 的 delete_text）。若同时修改元数据与正文且正文失败，会自动尝试回滚元数据，回滚失败时返回 [OUTCOME: PARTIAL_COMMIT] 明细。",
     {
       id: S("文章 ID"),
       title: S("新标题（可选）"),
@@ -103,7 +123,7 @@ const TOOLS = [
       expectedRevision: S("元数据 revision（读取时获得，可选）"),
       markdown: S("新的 Markdown 内容（可选）"),
       contentRevision: S("正文 contentRevision（mode=replaceAll 时必填；append/prepend/replaceText 可选）"),
-      find: S("mode=replaceText 时要替换的唯一原文片段"),
+      find: S("mode=replaceText 时要替换的唯一原文片段（传入 find 时必须同时显式指定 mode='replaceText'）"),
       mode: {
         type: "string",
         enum: ["replaceAll", "append", "prepend", "replaceText"],
@@ -152,7 +172,7 @@ const TOOLS = [
   ),
   tool(
     "tau_update_card",
-    "更新卡片标签、置顶状态或正文。mode=replaceAll 必须传 contentRevision。",
+    "更新卡片标签、置顶状态或正文。mode=replaceAll 必须传 contentRevision；传 find 时必须显式指定 mode='replaceText' 与非空 markdown。若同时修改元数据与正文且正文失败，会自动尝试回滚或返回 [OUTCOME: PARTIAL_COMMIT] 明细。",
     {
       id: S("卡片 ID"),
       tags: A("新标签数组（可选）"),
@@ -160,7 +180,7 @@ const TOOLS = [
       expectedRevision: S("元数据 revision（可选）"),
       markdown: S("新的 Markdown 内容（可选）"),
       contentRevision: S("正文 contentRevision（mode=replaceAll 时必填）"),
-      find: S("mode=replaceText 时要替换的唯一原文片段"),
+      find: S("mode=replaceText 时要替换的唯一原文片段（传入 find 时必须同时显式指定 mode='replaceText'）"),
       mode: {
         type: "string",
         enum: ["replaceAll", "append", "prepend", "replaceText"],
@@ -231,7 +251,7 @@ const TOOLS = [
     ["projectId"],
   ),
 
-  /* ---------------- 项目文档（兼容旧工具名） ---------------- */
+  /* ---------------- 项目文档 ---------------- */
   tool(
     "tau_create_project_doc",
     "在指定 Tau 项目下创建一篇新的 Markdown 文档（可挂到指定父文档下或根目录）。",
@@ -253,7 +273,7 @@ const TOOLS = [
   ),
   tool(
     "tau_update_project_doc",
-    "更新 Tau 项目文档的标题、标签或 Markdown 正文。mode=replaceAll 必须传 contentRevision 防止并发覆盖。",
+    "更新 Tau 项目文档的标题、标签或 Markdown 正文。mode=replaceAll 必须传 contentRevision；传 find 时必须显式指定 mode='replaceText' 与非空 markdown。若同时修改元数据与正文且正文失败，会自动尝试回滚或返回 [OUTCOME: PARTIAL_COMMIT] 明细。",
     {
       id: S("项目文档 ID"),
       title: S("新标题（可选）"),
@@ -261,7 +281,7 @@ const TOOLS = [
       expectedRevision: S("元数据 revision（可选）"),
       markdown: S("Markdown 内容（可选）"),
       contentRevision: S("正文 contentRevision（mode=replaceAll 时必填）"),
-      find: S("mode=replaceText 时要替换的唯一原文片段"),
+      find: S("mode=replaceText 时要替换的唯一原文片段（传入 find 时必须同时显式指定 mode='replaceText'）"),
       mode: {
         type: "string",
         enum: ["replaceAll", "append", "prepend", "replaceText"],
@@ -372,7 +392,7 @@ const TOOLS = [
   ),
   tool(
     "tau_content_edit",
-    "基于官方编辑器节点接口对正文执行精准增删改（保留未改动块格式与 contracts）。replaceAll 必须传 contentRevision。",
+    "基于官方编辑器节点接口对正文执行精准增删改（保留未改动块格式与 contracts）。replaceAll 必须传 contentRevision；replace_text 必须提供非空 replace（或 markdown）；replaceText 必须提供非空 markdown；replace_block/replace_section 必须提供非空 markdown（删除文本/块/章节请分别使用 delete_text / delete_block / delete_section）。",
     {
       kind: { type: "string", enum: ["article", "card", "document"], description: "实体类型" },
       id: S("实体 ID"),
@@ -398,9 +418,9 @@ const TOOLS = [
         description: "编辑操作类型",
       },
       contentRevision: S("正文 contentRevision（replaceAll 必填，其他操作强烈推荐传入做并发保护）"),
-      markdown: S("写入的 Markdown 内容"),
+      markdown: S("写入的 Markdown 内容（replaceText/replace_block/replace_section 须非空）"),
       find: S("replaceText/replace_text/delete_text 的查找文本"),
-      replace: S("replace_text 的替换文本（可为空字符串）"),
+      replace: S("replace_text 的非空替换文本（不可缺失或为空串，需删除文本请改用 delete_text）"),
       all: B("replace_text/delete_text 是否全部替换"),
       blockId: S("目标顶层块 blockId"),
       blockIds: A("delete_block 批量删除的 blockId 列表"),
@@ -417,7 +437,7 @@ const TOOLS = [
     ["kind", "id", "operation"],
   ),
 
-  /* ---------------- 原生闪卡（Issue #2 + 0.83.0 全量） ---------------- */
+  /* ---------------- 原生闪卡 ---------------- */
   tool("tau_list_flashcard_decks", "列出当前资料库中的所有闪卡卡组。", {}),
   tool(
     "tau_create_flashcard_deck",
@@ -452,11 +472,11 @@ const TOOLS = [
   ),
   tool(
     "tau_create_flashcards",
-    "批量向指定卡组创建闪卡（单次最多 100 张），返回成功 cards 与逐条 failed 明细。",
+    "批量向指定卡组创建闪卡（单次最多 100 张），返回成功 cards 与逐条 failed 明细。若中途取消/超时，将返回 [OUTCOME: PARTIAL_COMMIT] 并保留已创建进度；复用相同 requestId 与相同参数重调可断点续建剩余卡片，绝不重复创建已成功项。",
     {
       deckId: N("目标卡组 ID"),
       cards: A("闪卡草稿数组，每项结构同 tau_create_flashcard（不含 deckId）", O("闪卡草稿")),
-      requestId: S("可选幂等请求 ID"),
+      requestId: S("可选幂等与断点续建请求 ID"),
     },
     ["deckId", "cards"],
   ),
@@ -508,7 +528,7 @@ const TOOLS = [
     ["undoToken"],
   ),
 
-  /* ---------------- 日历（Issue #3） ---------------- */
+  /* ---------------- 日历 ---------------- */
   tool(
     "tau_list_calendars",
     "列出所有日历目录并返回宿主支持的能力标志（location/timeZone/recurrence）。",
@@ -617,7 +637,7 @@ const TOOLS = [
     ["id"],
   ),
 
-  /* ---------------- 待办（Issue #3） ---------------- */
+  /* ---------------- 待办 ---------------- */
   tool(
     "tau_list_todo_lists",
     "列出所有待办清单目录。",
@@ -735,7 +755,7 @@ const TOOLS = [
       rule: { type: ["object", "null"], description: "重复规则对象或 null 清除" },
       expectedRevision: S("读取时的 revision（可选）"),
     },
-    ["id", "effectiveFrom"],
+    ["id", "effectiveFrom", "rule"],
   ),
   tool(
     "tau_set_todo_occurrence_state",
@@ -759,7 +779,7 @@ const TOOLS = [
     ["id"],
   ),
 
-  /* ---------------- 只读资料（0.83.0） ---------------- */
+  /* ---------------- 只读资料 ---------------- */
   tool(
     "tau_list_notebooks",
     "列出当前资料库中的所有 Notebook。",
@@ -790,214 +810,360 @@ const TOOLS = [
       cursor: S("分页游标"),
     },
   ),
-
-  /* ---------------- 表格数据库（方案 B + image/progress/attachment 与两步建表修复） ---------------- */
-  tool("tau_table_list", "列出当前资料库中的所有独立数据库与项目内嵌表格。", {}),
-  tool(
-    "tau_table_read",
-    "读取指定数据表的列定义、行数据与视图信息。",
-    {
-      tableId: N("数据表 tableId"),
-      rowLimit: I("最多返回行数（可选）", { minimum: 0 }),
-      rowOffset: I("起始行偏移，默认 0", { minimum: 0 }),
-      viewId: N("可选视图 ID"),
-      includeRaw: B("是否包含原始 rawColumns/rawRows"),
-    },
-    ["tableId"],
-  ),
-  tool(
-    "tau_table_create",
-    "新建一张数据表数据库。支持全部 13 种可写列（text/number/select/multiSelect/date/checkbox/link/star/image/progress/attachment/content-link/relation）；含扩展列时自动执行两步建表。",
-    {
-      title: S("数据表名称"),
-      columns: A("列定义数组", O("{ title, type, isPrimary?, width?, options?, config? }")),
-      rows: A("可选初始行数组", O("每项为 {列标题: 值} 或 {cells:{列标题: 值}}")),
-      requestId: S("可选幂等请求 ID"),
-    },
-    ["title", "columns"],
-  ),
-  tool(
-    "tau_table_delete",
-    "删除数据表数据库（不可恢复，请先确认）。",
-    {
-      tableId: N("数据表 tableId"),
-      itemId: N("可选 database-item ID"),
-    },
-    ["tableId"],
-  ),
-  tool(
-    "tau_table_rows_upsert",
-    "向普通数据表新增行或按 rowId 局部更新行（单次最多 200 行）。支持 image（字符串 URL / {url,alt?} / 数组，自动补齐唯一 id）、progress（数字或 {current,target}）、attachment、select/multiSelect 自动建选项等全部 13 种可写列。",
-    {
-      tableId: N("数据表 tableId"),
-      rows: A("行写入数组", O("{ rowId?: string, cells: { [列标题或列id]: 值 } }")),
-      requestId: S("可选幂等请求 ID"),
-    },
-    ["tableId", "rows"],
-  ),
-  tool(
-    "tau_table_rows_delete",
-    "按 rowId 删除数据表中的一行或多行。",
-    {
-      tableId: N("数据表 tableId"),
-      rowIds: A("要删除的 rowId 数组"),
-    },
-    ["tableId", "rowIds"],
-  ),
-  tool(
-    "tau_table_columns_add",
-    "向普通数据表新增列。支持：text、number、select、multiSelect、date、checkbox、link、star、image、progress、attachment、content-link、relation。",
-    {
-      tableId: N("数据表 tableId"),
-      columns: A("新增列定义数组", O("{ title, type, isPrimary?, width?, options?, config? }")),
-      requiredRelationTargets: A("可选关联目标 tableId 列表", { type: "number" }),
-    },
-    ["tableId", "columns"],
-  ),
-  tool(
-    "tau_table_columns_update",
-    "更新列标题、宽度、主列标记或配置（不支持修改列类型）。",
-    {
-      tableId: N("数据表 tableId"),
-      columnId: S("列 id"),
-      title: S("新列标题（可选）"),
-      width: N("新列宽（可选）"),
-      isPrimary: B("是否设为主列（可选）"),
-      config: O("新列配置（可选）"),
-    },
-    ["tableId", "columnId"],
-  ),
-  tool(
-    "tau_table_columns_delete",
-    "删除一列或多列（主列不能删除，至少保留一列）。",
-    {
-      tableId: N("数据表 tableId"),
-      columnIds: A("要删除的列 id 列表"),
-    },
-    ["tableId", "columnIds"],
-  ),
-  tool(
-    "tau_table_view_create",
-    "为数据表新建视图。",
-    {
-      tableId: N("数据表 tableId"),
-      name: S("视图名称"),
-      type: S("视图类型，默认 table"),
-      order: N("排序位置（可选）"),
-      config: O("视图配置（可选）"),
-    },
-    ["tableId"],
-  ),
-  tool(
-    "tau_table_view_update",
-    "更新视图名称、类型、排序或配置（默认与现有 config 浅合并；传 replaceConfig=true 可整块替换）。",
-    {
-      tableId: N("数据表 tableId"),
-      viewId: N("视图 ID"),
-      name: S("新名称（可选）"),
-      type: S("新类型（可选）"),
-      order: N("新排序（可选）"),
-      config: O("新配置（默认浅合并，避免丢失既有 columnOrder/sorts/filters）"),
-      replaceConfig: B("是否整块替换 config（默认 false）"),
-    },
-    ["tableId", "viewId"],
-  ),
-  tool(
-    "tau_table_view_delete",
-    "删除视图（至少保留一个视图）。",
-    {
-      tableId: N("数据表 tableId"),
-      viewId: N("视图 ID"),
-    },
-    ["tableId", "viewId"],
-  ),
-  tool(
-    "tau_table_view_reorder",
-    "重排数据表视图顺序。",
-    {
-      tableId: N("数据表 tableId"),
-      orderedIds: A("按顺序排列的 viewId 数组", { type: "number" }),
-    },
-    ["tableId", "orderedIds"],
-  ),
-  tool(
-    "tau_table_set_active_view",
-    "切换数据表的当前激活视图。",
-    {
-      tableId: N("数据表 tableId"),
-      viewId: { type: ["number", "null"], description: "视图 ID 或 null" },
-    },
-    ["tableId", "viewId"],
-  ),
 ];
 
 const TOOL_MAP = new Map(TOOLS.map((t) => [t.name, t]));
 const inFlightRequests = new Map();
+const recentlyCompletedTargets = new Map();
 
-function getConfigPath() {
-  const override = process.env.TAU_BRIDGE_CONFIG;
-  return override && override.trim() ? override.trim() : DEFAULT_CONFIG_PATH;
+// 会话级目标资料库强绑定状态（一旦锁定，连续操作绝不静默漂移到其他资料库）
+let boundWorkspaceId =
+  typeof process.env.TAU_WORKSPACE_ID === "string" && process.env.TAU_WORKSPACE_ID.trim()
+    ? process.env.TAU_WORKSPACE_ID.trim()
+    : null;
+
+function rememberCompletedTarget(rpcKey, bridgeRequestId, target) {
+  if (!rpcKey || !target) return;
+  const now = Date.now();
+  recentlyCompletedTargets.set(rpcKey, { bridgeRequestId, target, at: now });
+  for (const [k, v] of recentlyCompletedTargets.entries()) {
+    if (now - v.at > RECENT_TARGET_TTL_MS) {
+      recentlyCompletedTargets.delete(k);
+    }
+  }
+  while (recentlyCompletedTargets.size > MAX_RECENT_TARGETS) {
+    const oldestKey = recentlyCompletedTargets.keys().next().value;
+    if (oldestKey === undefined) break;
+    recentlyCompletedTargets.delete(oldestKey);
+  }
 }
 
-async function readBridgeConfig() {
-  const cfgPath = getConfigPath();
+function getExplicitConfigPath() {
+  const override = process.env.TAU_BRIDGE_CONFIG;
+  return override && override.trim() ? override.trim() : null;
+}
+
+function getBridgeDir() {
+  const override = process.env.TAU_BRIDGE_DIR;
+  return override && override.trim() ? override.trim() : DEFAULT_BRIDGE_DIR;
+}
+
+function getWorkspacesDir() {
+  return path.join(getBridgeDir(), "workspaces");
+}
+
+function workspaceConfigFilename(workspaceId) {
+  const raw = workspaceId && workspaceId.trim() ? workspaceId.trim() : "__default__";
+  const hash = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
+  const safePrefix = raw
+    .replace(/[^a-zA-Z0-9._-]+/g, "_")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .slice(0, 32);
+  return `${safePrefix || "ws"}-${hash}.json`;
+}
+
+async function fileExists(p) {
+  try {
+    await access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readSingleConfigFile(cfgPath) {
   let raw;
   try {
     raw = await readFile(cfgPath, "utf8");
   } catch {
-    throw new Error(
-      `未找到 Tau MCP 桥接配置文件（${cfgPath}）。请先启动 Tau 客户端，安装并启用「Tau MCP 桥接」插件，并点击允许本机后台运行。`,
-    );
+    return null;
   }
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error(`Tau MCP 桥接配置文件 JSON 格式无效：${cfgPath}`);
+    return null;
   }
   if (!parsed || typeof parsed.port !== "number" || typeof parsed.token !== "string" || !parsed.token) {
-    throw new Error(`Tau MCP 桥接配置缺少有效 port 或 token：${cfgPath}`);
+    return null;
   }
-  return parsed;
+  const workspaceId =
+    typeof parsed.workspaceId === "string" && parsed.workspaceId.trim()
+      ? parsed.workspaceId.trim()
+      : null;
+  const instanceId =
+    typeof parsed.instanceId === "string" && parsed.instanceId.trim()
+      ? parsed.instanceId.trim()
+      : null;
+  return {
+    port: parsed.port,
+    token: parsed.token,
+    workspaceId,
+    instanceId,
+    pid: typeof parsed.pid === "number" ? parsed.pid : null,
+    updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : null,
+    configPath: cfgPath,
+  };
 }
 
-async function notifyBridgeCancel(cancelId) {
+async function probeWorkspaceHealth(cfg) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HEALTH_PROBE_TIMEOUT_MS);
   try {
-    const cfg = await readBridgeConfig();
-    await fetch(`http://127.0.0.1:${cfg.port}/cancel`, {
+    const res = await fetch(`http://127.0.0.1:${cfg.port}/health`, {
+      method: "GET",
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data || data.ok !== true) return null;
+    const liveWorkspaceId =
+      typeof data.workspaceId === "string" && data.workspaceId.trim()
+        ? data.workspaceId.trim()
+        : null;
+    const liveInstanceId =
+      typeof data.instanceId === "string" && data.instanceId.trim()
+        ? data.instanceId.trim()
+        : null;
+    // 必须具备非空 workspaceId，且配置文件与实时端口所属资料库及实例身份完全一致，杜绝串库与匿名漂移
+    const resolvedWorkspaceId = liveWorkspaceId ?? cfg.workspaceId;
+    if (!resolvedWorkspaceId) {
+      return null;
+    }
+    if (cfg.workspaceId && liveWorkspaceId && cfg.workspaceId !== liveWorkspaceId) {
+      return null;
+    }
+    if (cfg.instanceId && liveInstanceId && cfg.instanceId !== liveInstanceId) {
+      return null;
+    }
+    return {
+      ...cfg,
+      workspaceId: resolvedWorkspaceId,
+      instanceId: liveInstanceId ?? cfg.instanceId,
+      frontendReady: Boolean(data.frontendReady),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function listCandidateConfigs() {
+  const explicit = getExplicitConfigPath();
+  if (explicit) {
+    const cfg = await readSingleConfigFile(explicit);
+    return cfg ? [cfg] : [];
+  }
+
+  const out = [];
+  const wsDir = getWorkspacesDir();
+  try {
+    const entries = await readdir(wsDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name.startsWith(".")) continue;
+      const cfg = await readSingleConfigFile(path.join(wsDir, entry.name));
+      if (cfg && cfg.workspaceId) out.push(cfg);
+    }
+  } catch {
+    // workspaces directory may not exist yet
+  }
+  return out;
+}
+
+async function discoverOnlineWorkspaces() {
+  const candidates = await listCandidateConfigs();
+  const probed = await Promise.all(candidates.map((cfg) => probeWorkspaceHealth(cfg)));
+  const byWorkspace = new Map();
+  for (const item of probed) {
+    if (!item || !item.workspaceId) continue;
+    const existing = byWorkspace.get(item.workspaceId);
+    if (!existing || (item.updatedAt ?? 0) > (existing.updatedAt ?? 0)) {
+      byWorkspace.set(item.workspaceId, item);
+    }
+  }
+  return [...byWorkspace.values()].sort((a, b) =>
+    String(a.workspaceId).localeCompare(String(b.workspaceId)),
+  );
+}
+
+function summarizeWorkspaceForOutput(ws) {
+  return {
+    workspaceId: ws.workspaceId,
+    port: ws.port,
+    frontendReady: Boolean(ws.frontendReady),
+    bound: Boolean(boundWorkspaceId && ws.workspaceId === boundWorkspaceId),
+    configPath: ws.configPath,
+  };
+}
+
+async function findConfigForBoundWorkspace(workspaceId) {
+  const explicit = getExplicitConfigPath();
+  if (explicit) {
+    const cfg = await readSingleConfigFile(explicit);
+    if (!cfg) {
+      throw new Error(
+        `未找到 Tau MCP 桥接配置文件（${explicit}）。请确认目标资料库 '${workspaceId}' 已打开并启用插件。`,
+      );
+    }
+    if (cfg.workspaceId && cfg.workspaceId !== workspaceId) {
+      throw new Error(
+        `[OUTCOME: WORKSPACE_MISMATCH] 当前会话已绑定资料库 '${workspaceId}'，但配置文件 ${explicit} 指向 '${cfg.workspaceId}'。已拦截跨库操作。`,
+      );
+    }
+    return cfg;
+  }
+
+  const directPath = path.join(getWorkspacesDir(), workspaceConfigFilename(workspaceId));
+  const directCfg = await readSingleConfigFile(directPath);
+  if (directCfg && directCfg.workspaceId === workspaceId) {
+    return directCfg;
+  }
+
+  const candidates = await listCandidateConfigs();
+  const matched = candidates
+    .filter((c) => c.workspaceId === workspaceId)
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  if (matched.length > 0) {
+    return matched[0];
+  }
+  return null;
+}
+
+/**
+ * 解析当前请求的目标资料库连接：
+ * - TAU_BRIDGE_CONFIG 显式单文件模式：同样强制走 /health 核验实时 workspaceId / instanceId 并与 boundWorkspaceId 强一致。
+ * - 若已绑定目标 workspaceId（TAU_WORKSPACE_ID / tau_select_workspace / 首次唯一自动锁定），
+ *   则始终严格连接该资料库；目标离线时直接报错，绝不静默漂移到其他资料库。
+ * - 若尚未绑定：仅当恰好存在 1 个带有效 workspaceId 的在线资料库时自动锁定；发现多个在线资料库时拒绝盲选。
+ */
+async function resolveTargetWorkspace(options = {}) {
+  const explicit = getExplicitConfigPath();
+  if (explicit) {
+    const cfg = await readSingleConfigFile(explicit);
+    if (!cfg) {
+      throw new Error(
+        `未找到或无法解析 Tau MCP 桥接配置文件（${explicit}）。请先启动 Tau 客户端，安装并启用「Tau MCP 桥接」插件及后台权限。`,
+      );
+    }
+    const healthy = await probeWorkspaceHealth(cfg);
+    if (!healthy) {
+      throw new Error(
+        `无法连接配置文件 ${explicit} 指向的 Tau 本地桥接服务（127.0.0.1:${cfg.port}），或该端口所属资料库身份不匹配。请确认目标资料库处于打开状态。`,
+      );
+    }
+    if (boundWorkspaceId && healthy.workspaceId !== boundWorkspaceId) {
+      throw new Error(
+        `[OUTCOME: WORKSPACE_MISMATCH] 当前 MCP 会话已绑定资料库 '${boundWorkspaceId}'，但配置文件 ${explicit} 实际在线资料库为 '${healthy.workspaceId}'；已拦截跨库执行。`,
+      );
+    }
+    if (!boundWorkspaceId) {
+      boundWorkspaceId = healthy.workspaceId;
+    }
+    return healthy;
+  }
+
+  if (boundWorkspaceId) {
+    const cfg = await findConfigForBoundWorkspace(boundWorkspaceId);
+    if (!cfg) {
+      throw new Error(
+        `当前 MCP 会话已绑定资料库 '${boundWorkspaceId}'，但未找到该资料库的活跃连接配置（可能已关闭或退出）。为防止误操作其他资料库，未自动切换；请重新打开该资料库，或显式调用 tau_select_workspace 切换目标资料库（可先调用 tau_list_workspaces 查看在线资料库）。`,
+      );
+    }
+    const healthy = await probeWorkspaceHealth(cfg);
+    if (!healthy || healthy.workspaceId !== boundWorkspaceId) {
+      throw new Error(
+        `无法连接当前绑定的 Tau 资料库 '${boundWorkspaceId}'（127.0.0.1:${cfg.port}）。为防止跨库误操作，已拒绝自动切换到其他资料库；请确认该资料库处于打开状态，或显式调用 tau_select_workspace 切换目标资料库。`,
+      );
+    }
+    return healthy;
+  }
+
+  const online = await discoverOnlineWorkspaces();
+  if (online.length === 0) {
+    const hasLegacy = !process.env.TAU_BRIDGE_DIR && (await fileExists(LEGACY_CONFIG_PATH));
+    const legacyHint = hasLegacy
+      ? `（检测到旧版单文件 ${LEGACY_CONFIG_PATH}；v1.2.0 起改用按资料库隔离的 workspaces/ 目录，请升级 Tau 内插件至 v1.2.0 并重新打开资料库，旧单文件可安全删除。）`
+      : "";
+    throw new Error(
+      `未发现任何在线的 Tau MCP 桥接服务（扫描目录：${getWorkspacesDir()}）。请先启动 Tau 并打开目标资料库，确保「Tau MCP 桥接」插件已启用并授权本机后台运行。${legacyHint}`,
+    );
+  }
+  if (online.length > 1) {
+    if (options.allowMultiHint) {
+      return { multiPending: true, online };
+    }
+    const listText = online
+      .map(
+        (w) =>
+          `- workspaceId="${w.workspaceId}" (127.0.0.1:${w.port}, frontendReady=${w.frontendReady})`,
+      )
+      .join("\n");
+    throw new Error(
+      `检测到 ${online.length} 个同时在线的 Tau 资料库，当前 MCP 会话尚未绑定目标资料库。为防止跨库误操作，请先调用 tau_select_workspace(workspaceId="...") 显式绑定目标资料库（或启动前设置环境变量 TAU_WORKSPACE_ID）：\n${listText}`,
+    );
+  }
+
+  const only = online[0];
+  boundWorkspaceId = only.workspaceId;
+  return only;
+}
+
+async function notifyBridgeCancel(cancelId, target) {
+  if (!target) return;
+  try {
+    const headers = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${target.token}`,
+      "X-Tau-Workspace-Id": target.workspaceId,
+    };
+    await fetch(`http://127.0.0.1:${target.port}/cancel`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${cfg.token}`,
-      },
-      body: JSON.stringify({ id: String(cancelId) }),
+      headers,
+      body: JSON.stringify({
+        id: String(cancelId),
+        workspaceId: target.workspaceId,
+      }),
     });
   } catch {
     // Best-effort cancellation forwarding
   }
 }
 
-async function callBridge(action, params, options = {}) {
-  const cfg = await readBridgeConfig();
-  const url = `http://127.0.0.1:${cfg.port}/rpc`;
+function stripRequestIdForRpc(action, params) {
+  if (action === "check_request" || !params || typeof params !== "object" || Array.isArray(params)) {
+    return params ?? {};
+  }
+  const copy = { ...params };
+  delete copy.requestId;
+  return copy;
+}
+
+async function callBridgeOnTarget(target, action, params, options = {}) {
+  const url = `http://127.0.0.1:${target.port}/rpc`;
   const controller = options.controller ?? new AbortController();
   const clientRequestId =
     params && typeof params.requestId === "string" && params.requestId.trim()
       ? params.requestId.trim()
       : options.autoRequestId;
 
+  const headers = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${target.token}`,
+    "X-Tau-Workspace-Id": target.workspaceId,
+  };
+
+  const rpcParams = stripRequestIdForRpc(action, params);
   const timer = setTimeout(() => controller.abort(new Error("CLIENT_TIMEOUT")), 28000);
   try {
     const res = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${cfg.token}`,
-      },
+      headers,
       body: JSON.stringify({
         action,
-        params: params ?? {},
+        params: rpcParams,
         ...(clientRequestId ? { requestId: clientRequestId } : {}),
+        workspaceId: target.workspaceId,
       }),
       signal: controller.signal,
     });
@@ -1009,8 +1175,24 @@ async function callBridge(action, params, options = {}) {
       throw new Error(`Tau 桥接返回了非 JSON 响应 (HTTP ${res.status}): ${text.slice(0, 200)}`);
     }
     if (!res.ok || !payload?.ok) {
+      if (payload?.code === "WORKSPACE_MISMATCH" || payload?.code === "WORKSPACE_ID_REQUIRED") {
+        throw new Error(
+          `[OUTCOME: ${payload.code}] ${payload.error || "目标资料库校验未通过，已拦截操作。"}`,
+        );
+      }
       const outcome = payload?.outcome;
       const refId = payload?.requestId || payload?.rpcId || clientRequestId;
+      if (outcome === "partial") {
+        const resumableFlag = Boolean(payload?.resumable);
+        const detailJson =
+          payload?.result !== undefined ? `\npartialResult: ${JSON.stringify(payload.result, null, 2)}` : "";
+        throw new Error(
+          `[OUTCOME: PARTIAL_COMMIT] ${payload?.error || "操作仅部分提交。"}` +
+            `\nresumable: ${resumableFlag}` +
+            (refId ? `\nrequestId: ${refId}` : "") +
+            detailJson,
+        );
+      }
       if (outcome === "unknown") {
         throw new Error(
           `[OUTCOME: UNKNOWN] ${payload?.error || "请求超时，结果未知。"}` +
@@ -1018,7 +1200,10 @@ async function callBridge(action, params, options = {}) {
         );
       }
       if (outcome === "cancelled") {
-        throw new Error(`[OUTCOME: CANCELLED] ${payload?.error || "请求已取消。"}`);
+        throw new Error(
+          `[OUTCOME: CANCELLED] ${payload?.error || "请求已取消。"}` +
+            (refId ? `\n如需核实最终状态，请调用 tau_check_request(requestId="${refId}")。` : ""),
+        );
       }
       throw new Error(payload?.error || `Tau 桥接调用失败 (HTTP ${res.status})`);
     }
@@ -1035,17 +1220,17 @@ async function callBridge(action, params, options = {}) {
           : String(controller.signal.reason ?? "");
       if (reasonMsg === "MCP_CANCELLED") {
         throw new Error(
-          `[OUTCOME: CANCELLED] 请求已被客户端取消（若写入已提交至 Tau 数据库，取消不会回滚）。` +
+          `[OUTCOME: CANCELLED] 请求已被客户端取消（若写入已提交至 Tau，取消不会回滚）。` +
             (clientRequestId
               ? `如需核实最终状态，请调用 tau_check_request(requestId="${clientRequestId}")。`
               : ""),
         );
       }
       if (clientRequestId) {
-        void notifyBridgeCancel(clientRequestId);
+        void notifyBridgeCancel(clientRequestId, target);
       }
       throw new Error(
-        `[OUTCOME: UNKNOWN] 请求等待 Tau 桥接超时（28s），写入可能已在前端完成。` +
+        `[OUTCOME: UNKNOWN] 请求等待 Tau 桥接超时（28s），写入可能已在前端完成或部分提交。` +
           (clientRequestId
             ? `请调用 tau_check_request(requestId="${clientRequestId}") 核实状态，切勿盲目重复创建。`
             : "请先核实 Tau 中是否已生成数据再重试。"),
@@ -1053,7 +1238,7 @@ async function callBridge(action, params, options = {}) {
     }
     if (err instanceof Error && /ECONNREFUSED|fetch failed/i.test(err.message)) {
       throw new Error(
-        `无法连接 Tau 本地桥接服务（127.0.0.1:${cfg.port}）。请先启动 Tau 并打开当前资料库，确保「Tau MCP 桥接」插件已启用并授权本机后台。`,
+        `无法连接 Tau 本地桥接服务（资料库 '${target.workspaceId}' 127.0.0.1:${target.port}）。请先启动 Tau 并打开对应资料库，确保「Tau MCP 桥接」插件已启用并授权本机后台。`,
       );
     }
     throw err;
@@ -1089,12 +1274,6 @@ function sendError(id, code, message, data) {
   });
 }
 
-function isWriteAction(action) {
-  return /^(create_|update_|delete_|move_|set_|submit_|undo_|ensure_|content_edit|table_create|table_delete|table_rows_|table_columns_|table_view_|table_set_)/.test(
-    action,
-  );
-}
-
 async function handleMessage(msg) {
   if (!msg || typeof msg !== "object") return;
   const { id, method, params } = msg;
@@ -1122,13 +1301,19 @@ async function handleMessage(msg) {
 
   if (method === "notifications/cancelled") {
     const cancelId = params && params.requestId !== undefined ? String(params.requestId) : "";
-    const entry = cancelId ? inFlightRequests.get(cancelId) : undefined;
+    if (!cancelId) return;
+    const entry = inFlightRequests.get(cancelId);
     if (entry) {
       entry.controller.abort(new Error("MCP_CANCELLED"));
-      void notifyBridgeCancel(entry.bridgeRequestId);
-      inFlightRequests.delete(cancelId);
-    } else if (cancelId) {
-      void notifyBridgeCancel(cancelId);
+      // 仅向该请求原绑定的目标资料库转发 /cancel，绝不盲发到其他资料库
+      if (entry.target) {
+        void notifyBridgeCancel(entry.bridgeRequestId, entry.target);
+      }
+      return;
+    }
+    const recent = recentlyCompletedTargets.get(cancelId);
+    if (recent && Date.now() - recent.at <= RECENT_TARGET_TTL_MS) {
+      void notifyBridgeCancel(recent.bridgeRequestId, recent.target);
     }
     return;
   }
@@ -1164,29 +1349,155 @@ async function handleMessage(msg) {
       return;
     }
 
+    if (def.action === "list_workspaces") {
+      try {
+        const online = await discoverOnlineWorkspaces();
+        sendResult(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  boundWorkspaceId,
+                  explicitConfigPath: getExplicitConfigPath(),
+                  count: online.length,
+                  workspaces: online.map(summarizeWorkspaceForOutput),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        });
+      } catch (err) {
+        sendResult(id, {
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+          isError: true,
+        });
+      }
+      return;
+    }
+
+    if (def.action === "select_workspace") {
+      try {
+        const requested =
+          typeof toolArgs.workspaceId === "string" && toolArgs.workspaceId.trim()
+            ? toolArgs.workspaceId.trim()
+            : "";
+        if (!requested) {
+          throw new Error("参数 'workspaceId' 必须为非空字符串");
+        }
+        const explicit = getExplicitConfigPath();
+        const online = await discoverOnlineWorkspaces();
+        const target = online.find((w) => w.workspaceId === requested);
+        if (!target) {
+          const avail = online.map((w) => w.workspaceId).filter(Boolean);
+          const explicitNote = explicit
+            ? `（当前进程已通过环境变量 TAU_BRIDGE_CONFIG 锁定到单配置文件 ${explicit}，如需切换其他资料库请移除 TAU_BRIDGE_CONFIG。）`
+            : "";
+          throw new Error(
+            `未找到在线资料库 '${requested}'。` +
+              (avail.length > 0
+                ? `当前在线资料库：${avail.join("、")}`
+                : "当前没有在线的 Tau 资料库桥接实例。") +
+              explicitNote,
+          );
+        }
+        const pingResult = await callBridgeOnTarget(target, "ping", {});
+        boundWorkspaceId = target.workspaceId;
+        sendResult(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  ok: true,
+                  boundWorkspaceId,
+                  workspace: summarizeWorkspaceForOutput(target),
+                  ping: pingResult,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        });
+      } catch (err) {
+        sendResult(id, {
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+          isError: true,
+        });
+      }
+      return;
+    }
+
     const controller = new AbortController();
     const explicitReqId =
       typeof toolArgs.requestId === "string" && toolArgs.requestId.trim()
         ? toolArgs.requestId.trim()
         : undefined;
+    // 为所有可取消操作（含长耗时只读如 search_notes）均分配唯一 bridgeRequestId，check_request 除外
     const bridgeRequestId =
-      explicitReqId || (isWriteAction(def.action) ? `mcp-${crypto.randomUUID()}` : undefined);
+      def.action === "check_request"
+        ? undefined
+        : explicitReqId || `mcp-${crypto.randomUUID()}`;
 
     const rpcKey = id !== undefined && id !== null ? String(id) : undefined;
+    const inFlightEntry = {
+      controller,
+      bridgeRequestId: bridgeRequestId || rpcKey || "",
+      target: null,
+    };
+    // 在 resolveTargetWorkspace (/health 探测) 之前即登记在途映射，消除探测窗口期丢取消漏洞
     if (rpcKey) {
-      inFlightRequests.set(rpcKey, {
-        controller,
-        bridgeRequestId: bridgeRequestId || rpcKey,
-      });
+      inFlightRequests.set(rpcKey, inFlightEntry);
     }
 
     try {
-      const result = await callBridge(def.action, toolArgs, {
+      const resolved = await resolveTargetWorkspace({ allowMultiHint: def.action === "ping" });
+      if (controller.signal.aborted) {
+        throw new Error("[OUTCOME: CANCELLED] 请求在目标资料库连接探测期间已被客户端取消（尚未派发执行）。");
+      }
+      if (resolved && resolved.multiPending) {
+        sendResult(id, {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(
+                {
+                  connected: false,
+                  needsWorkspaceSelection: true,
+                  boundWorkspaceId: null,
+                  message:
+                    "检测到多个同时在线的 Tau 资料库，请先调用 tau_select_workspace 显式绑定目标资料库，后续所有读写操作将固定发送至该资料库。",
+                  onlineWorkspaces: resolved.online.map(summarizeWorkspaceForOutput),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        });
+        return;
+      }
+
+      inFlightEntry.target = resolved;
+
+      const result = await callBridgeOnTarget(resolved, def.action, toolArgs, {
         controller,
         autoRequestId: bridgeRequestId,
       });
+
+      const finalOutput =
+        def.action === "ping" && result && typeof result === "object" && !Array.isArray(result)
+          ? {
+              ...result,
+              boundWorkspaceId: boundWorkspaceId ?? resolved.workspaceId,
+            }
+          : result;
+
       sendResult(id, {
-        content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+        content: [{ type: "text", text: JSON.stringify(finalOutput, null, 2) }],
       });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
@@ -1195,7 +1506,12 @@ async function handleMessage(msg) {
         isError: true,
       });
     } finally {
-      if (rpcKey) inFlightRequests.delete(rpcKey);
+      if (rpcKey) {
+        if (inFlightEntry.target && inFlightEntry.bridgeRequestId) {
+          rememberCompletedTarget(rpcKey, inFlightEntry.bridgeRequestId, inFlightEntry.target);
+        }
+        inFlightRequests.delete(rpcKey);
+      }
     }
     return;
   }

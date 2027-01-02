@@ -1,5 +1,5 @@
 import { PluginConflictError, type JsonValue, type PluginArticle, type PluginCard, type PluginDocument, type PluginProject, type PluginWhiteboard } from "@tau/plugins";
-import type { ActionExecutionContext, ActionHandler, ActionParams } from "../lib/types";
+import { PartialCommitError, type ActionExecutionContext, type ActionHandler, type ActionParams } from "../lib/types";
 import {
   assertNotAborted,
   assertPermissionsGranted,
@@ -97,11 +97,13 @@ interface ParsedMarkdownUpdate {
 }
 
 /**
- * 在任何元数据或正文写入发生前，严格校验正文更新参数（落实 Issue #1 第 1、2 项）：
+ * 在任何元数据或正文写入发生前，严格校验正文更新参数：
  * - 非法 mode 立即抛错（禁止静默退化为 replaceAll）
+ * - 指定了 mode 或 find 却漏传 markdown 时直接抛错（禁止隐式吞掉或删文）
+ * - 提供了 find 但 mode 不是 replaceText 时直接抛错（防止漏传 mode 误触 replaceAll 整篇覆盖）
  * - replaceAll 强制要求调用方提供 contentRevision，防止盲目覆盖并发修改
- * - append / prepend 要求 markdown 非空
- * - replaceText 要求 find 非空字符串
+ * - append / prepend 要求 markdown 非空白字符串
+ * - replaceText 要求 find 非空字符串且 markdown 非空字符串（删除文本请使用 tau_content_edit 的 delete_text）
  */
 function parseAndValidateMarkdownUpdate(params: ActionParams): ParsedMarkdownUpdate {
   const mode = optEnum(params, "mode", VALID_UPDATE_MODES, "replaceAll");
@@ -110,8 +112,10 @@ function parseAndValidateMarkdownUpdate(params: ActionParams): ParsedMarkdownUpd
 
   if (!hasMarkdown) {
     if (params.mode !== undefined && params.mode !== null) {
-      // 显式传了 mode（已经通过枚举校验），没传 markdown 时给出清晰提示但不静默忽略非法值
       throw new Error("指定了 mode 但未提供 markdown 参数。");
+    }
+    if (params.find !== undefined && params.find !== null) {
+      throw new Error("指定了 find 但未提供 markdown 参数。");
     }
     return { hasMarkdown: false, mode, contentRevision };
   }
@@ -120,13 +124,24 @@ function parseAndValidateMarkdownUpdate(params: ActionParams): ParsedMarkdownUpd
     throw new Error("参数 'markdown' 必须为字符串");
   }
 
+  if (params.find !== undefined && params.find !== null && mode !== "replaceText") {
+    throw new Error(
+      "提供了 'find' 参数时，必须显式设置 mode='replaceText'，防止误触发整篇覆盖（replaceAll）或追加。",
+    );
+  }
+
   if (mode === "append" || mode === "prepend") {
-    if (!params.markdown) {
-      throw new Error(`${mode} 模式下 markdown 不能为空`);
+    if (!params.markdown.trim()) {
+      throw new Error(`${mode} 模式下 markdown 不能为空白字符串`);
     }
   } else if (mode === "replaceText") {
     if (typeof params.find !== "string" || !params.find) {
       throw new Error("replaceText 模式下必须提供非空字符串 'find'");
+    }
+    if (params.markdown.length === 0) {
+      throw new Error(
+        "replaceText 不接受空字符串 'markdown'；如需删除匹配文本请使用 tau_content_edit(operation='delete_text')。",
+      );
     }
   } else if (mode === "replaceAll") {
     if (!contentRevision) {
@@ -150,27 +165,26 @@ async function preflightMarkdownUpdate(
   contentRef: string,
   parsed: ParsedMarkdownUpdate,
   label: string,
-): Promise<void> {
-  if (!parsed.hasMarkdown) return;
-  if (parsed.contentRevision !== undefined || parsed.mode === "replaceText") {
-    const snap = await ctx.plugin.content.read(contentRef, { format: "markdown" });
-    if (!snap) throw new Error(`${label}缺少正文句柄`);
-    if (parsed.contentRevision !== undefined && snap.revision !== parsed.contentRevision) {
-      throw new PluginConflictError(
-        `${label}正文已被修改（期望 revision=${parsed.contentRevision}，当前=${snap.revision}），请重新读取最新内容后再重试。`,
-      );
+): Promise<string | undefined> {
+  if (!parsed.hasMarkdown) return undefined;
+  const snap = await ctx.plugin.content.read(contentRef, { format: "markdown" });
+  if (!snap) throw new Error(`${label}缺少正文句柄`);
+  if (parsed.contentRevision !== undefined && snap.revision !== parsed.contentRevision) {
+    throw new PluginConflictError(
+      `${label}正文已被修改（期望 revision=${parsed.contentRevision}，当前=${snap.revision}），请重新读取最新内容后再重试。`,
+    );
+  }
+  if (parsed.mode === "replaceText") {
+    const md = snap.markdown ?? "";
+    const hits = md.split(parsed.find!).length - 1;
+    if (hits === 0) {
+      throw new Error(`replaceText 未在${label}正文中找到指定片段`);
     }
-    if (parsed.mode === "replaceText") {
-      const md = snap.markdown ?? "";
-      const hits = md.split(parsed.find!).length - 1;
-      if (hits === 0) {
-        throw new Error(`replaceText 未在${label}正文中找到指定片段`);
-      }
-      if (hits > 1) {
-        throw new Error(`replaceText 目标片段在${label}正文中出现 ${hits} 次，请提供更长的唯一片段`);
-      }
+    if (hits > 1) {
+      throw new Error(`replaceText 目标片段在${label}正文中出现 ${hits} 次，请提供更长的唯一片段`);
     }
   }
+  return snap.revision;
 }
 
 async function applyMarkdownUpdate(
@@ -178,6 +192,7 @@ async function applyMarkdownUpdate(
   contentRef: string,
   parsed: ParsedMarkdownUpdate,
   label: string,
+  preflightRevision?: string,
 ): Promise<{ revision: string }> {
   const { plugin, signal } = ctx;
   assertNotAborted(signal, `更新${label}正文`);
@@ -190,7 +205,7 @@ async function applyMarkdownUpdate(
     );
   }
 
-  let expectedRevision = parsed.contentRevision;
+  let expectedRevision = parsed.contentRevision ?? preflightRevision;
   if (!expectedRevision) {
     const snap = await plugin.content.read(contentRef, { format: "markdown" });
     if (!snap) throw new Error(`${label}缺少正文句柄`);
@@ -212,6 +227,128 @@ async function applyMarkdownUpdate(
     { op: parsed.mode, content: { markdown: parsed.markdown! } },
     { expectedRevision },
   );
+}
+
+/**
+ * 元数据与正文双阶段提交容错处理：
+ * - 写前预检元数据 expectedRevision 与正文句柄/并发/唯一性，尽量避免进入部分提交；
+ * - 若元数据已提交但正文更新失败或被中断，先尝试按最新元数据 revision 执行条件补偿回滚；
+ * - 回滚成功则报告已恢复及最新 revision；回滚失败则抛出结构化 PartialCommitError（含已提交字段、最新 revision、正文错误与回滚错误）。
+ */
+async function updateEntityWithContentSafety<TEntity extends { id: string; revision: string }>(options: {
+  ctx: ActionExecutionContext;
+  kind: "article" | "card" | "document";
+  label: string;
+  entity: TEntity;
+  contentRef: string | null;
+  expectedRevision?: string;
+  changedMetaFields: string[];
+  mdUpdate: ParsedMarkdownUpdate;
+  commitMetadata: (expectedRevision: string) => Promise<TEntity>;
+  rollbackMetadata: (committedRevision: string) => Promise<TEntity>;
+  refreshEntity: () => Promise<TEntity | null>;
+  mapEntity: (entity: TEntity) => Record<string, JsonValue>;
+}): Promise<JsonValue> {
+  const {
+    ctx,
+    kind,
+    label,
+    expectedRevision,
+    changedMetaFields,
+    mdUpdate,
+    commitMetadata,
+    rollbackMetadata,
+    refreshEntity,
+    mapEntity,
+  } = options;
+  const hasMetaChange = changedMetaFields.length > 0;
+  let current = options.entity;
+
+  if (!hasMetaChange && !mdUpdate.hasMarkdown) {
+    throw new Error(`至少提供一个要更新的${label}元数据字段或 markdown 正文`);
+  }
+
+  if (mdUpdate.hasMarkdown && !options.contentRef) {
+    throw new Error(`${label} ${current.id} 没有可编辑的 Markdown 正文`);
+  }
+
+  // 提前校验元数据 expectedRevision，减少跨阶段无效写入
+  if (hasMetaChange && expectedRevision !== undefined && expectedRevision !== current.revision) {
+    throw new PluginConflictError(
+      `${label}元数据已被修改（期望 revision=${expectedRevision}，当前=${current.revision}），请重新读取后再重试。`,
+    );
+  }
+
+  let preflightContentRevision: string | undefined;
+  if (mdUpdate.hasMarkdown && options.contentRef && hasMetaChange) {
+    preflightContentRevision = await preflightMarkdownUpdate(ctx, options.contentRef, mdUpdate, label);
+  }
+
+  assertNotAborted(ctx.signal, `更新${label}`);
+
+  let metadataCommitted = false;
+  if (hasMetaChange) {
+    current = await commitMetadata(expectedRevision ?? current.revision);
+    metadataCommitted = true;
+  }
+
+  let contentRevision: string | undefined;
+  if (mdUpdate.hasMarkdown && options.contentRef) {
+    try {
+      const res = await applyMarkdownUpdate(
+        ctx,
+        options.contentRef,
+        mdUpdate,
+        label,
+        preflightContentRevision,
+      );
+      contentRevision = res.revision;
+    } catch (contentErr) {
+      if (!metadataCommitted) {
+        throw contentErr;
+      }
+      const contentErrorMsg =
+        contentErr instanceof Error ? contentErr.message : String(contentErr);
+
+      let restored: TEntity;
+      try {
+        restored = await rollbackMetadata(current.revision);
+      } catch (rollbackErr) {
+        const rollbackErrorMsg =
+          rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+        const partialResult: JsonValue = {
+          partialCommit: true,
+          kind,
+          id: current.id,
+          committedFields: changedMetaFields,
+          committedMetadata: mapEntity(current),
+          latestRevision: current.revision,
+          failedStage: "content",
+          contentError: contentErrorMsg,
+          rollbackAttempted: true,
+          rollbackSucceeded: false,
+          rollbackError: rollbackErrorMsg,
+        };
+        throw new PartialCommitError(
+          `[PARTIAL_COMMIT] ${label}元数据（${changedMetaFields.join("、")}）已提交成功（最新 revision=${current.revision}），但正文更新失败（${contentErrorMsg}），且元数据自动回滚未成功（${rollbackErrorMsg}）。请先重新读取最新对象状态（含 revision 与 contentRevision）后再决定后续操作，切勿假设原请求完全未生效。`,
+          partialResult,
+          { resumable: false },
+        );
+      }
+
+      throw new Error(
+        `更新${label}正文失败（${contentErrorMsg}）。刚提交的元数据变更（${changedMetaFields.join("、")}）已自动回滚恢复（最新元数据 revision=${restored.revision}），未产生部分提交；请重新读取最新内容后再重试。`,
+      );
+    }
+
+    const refreshed = await refreshEntity().catch(() => null);
+    if (refreshed) current = refreshed;
+  }
+
+  return {
+    ...mapEntity(current),
+    ...(contentRevision !== undefined ? { contentRevision } : {}),
+  } as JsonValue;
 }
 
 export const noteActions: Record<string, ActionHandler> = {
@@ -251,16 +388,15 @@ export const noteActions: Record<string, ActionHandler> = {
     assertNotAborted(signal, "创建文章");
     const created = await plugin.data.articles.create({
       title,
-      tags,
+      ...(tags !== undefined ? { tags } : {}),
       content: { markdown },
     });
     return mapArticle(created) as JsonValue;
   },
 
   async update_article(ctx, params) {
-    const { plugin, signal } = ctx;
+    const { plugin } = ctx;
     await assertPermissionsGranted(plugin, ["articles:read", "articles:write"]);
-    // 写前完整校验所有参数（含 mode / contentRevision / tags / pinned）
     const id = reqId(params);
     const title = optStr(params, "title");
     const tags = optTags(params);
@@ -268,35 +404,41 @@ export const noteActions: Record<string, ActionHandler> = {
     const expectedRevision = optRevision(params, "expectedRevision");
     const mdUpdate = parseAndValidateMarkdownUpdate(params);
 
-    let article = await plugin.data.articles.get(id);
+    const article = await plugin.data.articles.get(id);
     if (!article) throw new Error(`未找到文章：${id}`);
 
-    // 若同时修改正文与元数据，先预检正文修订与 replaceText 唯一匹配，避免元数据部分写入
-    if (mdUpdate.hasMarkdown && (title !== undefined || tags !== undefined || pinned !== undefined)) {
-      await preflightMarkdownUpdate(ctx, article.contentRef, mdUpdate, "文章");
-    }
+    const changedMetaFields = [
+      ...(title !== undefined ? ["title"] : []),
+      ...(tags !== undefined ? ["tags"] : []),
+      ...(pinned !== undefined ? ["pinned"] : []),
+    ];
+    const commitPatch = {
+      ...(title !== undefined ? { title } : {}),
+      ...(tags !== undefined ? { tags } : {}),
+      ...(pinned !== undefined ? { pinned } : {}),
+    };
+    const rollbackPatch = {
+      ...(title !== undefined ? { title: article.title } : {}),
+      ...(tags !== undefined ? { tags: Array.isArray(article.tags) ? [...article.tags] : [] } : {}),
+      ...(pinned !== undefined ? { pinned: article.pinned } : {}),
+    };
 
-    assertNotAborted(signal, "更新文章");
-    if (title !== undefined || tags !== undefined || pinned !== undefined) {
-      article = await plugin.data.articles.update(
-        id,
-        { title, tags, pinned },
-        { expectedRevision: expectedRevision ?? article.revision },
-      );
-    }
-
-    let contentRevision: string | undefined;
-    if (mdUpdate.hasMarkdown) {
-      const res = await applyMarkdownUpdate(ctx, article.contentRef, mdUpdate, "文章");
-      contentRevision = res.revision;
-      const refreshed = await plugin.data.articles.get(id);
-      if (refreshed) article = refreshed;
-    }
-
-    return {
-      ...mapArticle(article),
-      ...(contentRevision !== undefined ? { contentRevision } : {}),
-    } as JsonValue;
+    return await updateEntityWithContentSafety({
+      ctx,
+      kind: "article",
+      label: "文章",
+      entity: article,
+      contentRef: article.contentRef,
+      expectedRevision,
+      changedMetaFields,
+      mdUpdate,
+      commitMetadata: (rev) =>
+        plugin.data.articles.update(id, commitPatch, { expectedRevision: rev }),
+      rollbackMetadata: (rev) =>
+        plugin.data.articles.update(id, rollbackPatch, { expectedRevision: rev }),
+      refreshEntity: () => plugin.data.articles.get(id),
+      mapEntity: mapArticle,
+    });
   },
 
   async delete_article({ plugin, signal }, params) {
@@ -348,14 +490,14 @@ export const noteActions: Record<string, ActionHandler> = {
     assertNotAborted(signal, "创建卡片");
     const card = await plugin.data.cards.create({
       content: { markdown },
-      tags,
-      pinned,
+      ...(tags !== undefined ? { tags } : {}),
+      ...(pinned !== undefined ? { pinned } : {}),
     });
     return mapCard(card) as JsonValue;
   },
 
   async update_card(ctx, params) {
-    const { plugin, signal } = ctx;
+    const { plugin } = ctx;
     await assertPermissionsGranted(plugin, ["cards:read", "cards:write"]);
     const id = reqId(params);
     const tags = optTags(params);
@@ -363,34 +505,38 @@ export const noteActions: Record<string, ActionHandler> = {
     const expectedRevision = optRevision(params, "expectedRevision");
     const mdUpdate = parseAndValidateMarkdownUpdate(params);
 
-    let card = await plugin.data.cards.get(id);
+    const card = await plugin.data.cards.get(id);
     if (!card) throw new Error(`未找到卡片：${id}`);
 
-    if (mdUpdate.hasMarkdown && (tags !== undefined || pinned !== undefined)) {
-      await preflightMarkdownUpdate(ctx, card.contentRef, mdUpdate, "卡片");
-    }
+    const changedMetaFields = [
+      ...(tags !== undefined ? ["tags"] : []),
+      ...(pinned !== undefined ? ["pinned"] : []),
+    ];
+    const commitPatch = {
+      ...(tags !== undefined ? { tags } : {}),
+      ...(pinned !== undefined ? { pinned } : {}),
+    };
+    const rollbackPatch = {
+      ...(tags !== undefined ? { tags: Array.isArray(card.tags) ? [...card.tags] : [] } : {}),
+      ...(pinned !== undefined ? { pinned: card.pinned } : {}),
+    };
 
-    assertNotAborted(signal, "更新卡片");
-    if (tags !== undefined || pinned !== undefined) {
-      card = await plugin.data.cards.update(
-        id,
-        { tags, pinned },
-        { expectedRevision: expectedRevision ?? card.revision },
-      );
-    }
-
-    let contentRevision: string | undefined;
-    if (mdUpdate.hasMarkdown) {
-      const res = await applyMarkdownUpdate(ctx, card.contentRef, mdUpdate, "卡片");
-      contentRevision = res.revision;
-      const refreshed = await plugin.data.cards.get(id);
-      if (refreshed) card = refreshed;
-    }
-
-    return {
-      ...mapCard(card),
-      ...(contentRevision !== undefined ? { contentRevision } : {}),
-    } as JsonValue;
+    return await updateEntityWithContentSafety({
+      ctx,
+      kind: "card",
+      label: "卡片",
+      entity: card,
+      contentRef: card.contentRef,
+      expectedRevision,
+      changedMetaFields,
+      mdUpdate,
+      commitMetadata: (rev) =>
+        plugin.data.cards.update(id, commitPatch, { expectedRevision: rev }),
+      rollbackMetadata: (rev) =>
+        plugin.data.cards.update(id, rollbackPatch, { expectedRevision: rev }),
+      refreshEntity: () => plugin.data.cards.get(id),
+      mapEntity: mapCard,
+    });
   },
 
   async delete_card({ plugin, signal }, params) {
@@ -442,17 +588,20 @@ export const noteActions: Record<string, ActionHandler> = {
     const archived = optBool(params, "archived");
     const pinned = optBool(params, "pinned");
     const expectedRevision = optRevision(params, "expectedRevision");
-    if (title === undefined && archived === undefined && pinned === undefined) {
+    const patch = {
+      ...(title !== undefined ? { title } : {}),
+      ...(archived !== undefined ? { archived } : {}),
+      ...(pinned !== undefined ? { pinned } : {}),
+    };
+    if (Object.keys(patch).length === 0) {
       throw new Error("至少提供 title、archived 或 pinned 之一");
     }
     const existing = await plugin.data.projects.get(id);
     if (!existing) throw new Error(`未找到项目：${id}`);
     assertNotAborted(signal, "更新项目");
-    const updated = await plugin.data.projects.update(
-      id,
-      { title, archived, pinned },
-      { expectedRevision: expectedRevision ?? existing.revision },
-    );
+    const updated = await plugin.data.projects.update(id, patch, {
+      expectedRevision: expectedRevision ?? existing.revision,
+    });
     return mapProject(updated) as JsonValue;
   },
 
@@ -488,9 +637,9 @@ export const noteActions: Record<string, ActionHandler> = {
     assertNotAborted(signal, "创建项目文档");
     const doc = await plugin.data.documents.create({
       projectId,
-      parentId,
+      ...(parentId !== undefined ? { parentId } : {}),
       title,
-      tags,
+      ...(tags !== undefined ? { tags } : {}),
       content: { markdown },
     });
     return mapDocument(doc) as JsonValue;
@@ -512,7 +661,7 @@ export const noteActions: Record<string, ActionHandler> = {
   },
 
   async update_project_doc(ctx, params) {
-    const { plugin, signal } = ctx;
+    const { plugin } = ctx;
     await assertPermissionsGranted(plugin, ["documents:read", "documents:write"]);
     const id = reqId(params);
     const title = optStr(params, "title");
@@ -520,38 +669,38 @@ export const noteActions: Record<string, ActionHandler> = {
     const expectedRevision = optRevision(params, "expectedRevision");
     const mdUpdate = parseAndValidateMarkdownUpdate(params);
 
-    let doc = await plugin.data.documents.get(id);
+    const doc = await plugin.data.documents.get(id);
     if (!doc) throw new Error(`未找到项目文档：${id}`);
 
-    if (mdUpdate.hasMarkdown && !doc.contentRef) {
-      throw new Error(`项目文档 ${id}（类型 ${doc.kind}）没有 Markdown 正文`);
-    }
+    const changedMetaFields = [
+      ...(title !== undefined ? ["title"] : []),
+      ...(tags !== undefined ? ["tags"] : []),
+    ];
+    const commitPatch = {
+      ...(title !== undefined ? { title } : {}),
+      ...(tags !== undefined ? { tags } : {}),
+    };
+    const rollbackPatch = {
+      ...(title !== undefined ? { title: doc.title } : {}),
+      ...(tags !== undefined ? { tags: Array.isArray(doc.tags) ? [...doc.tags] : [] } : {}),
+    };
 
-    if (mdUpdate.hasMarkdown && doc.contentRef && (title !== undefined || tags !== undefined)) {
-      await preflightMarkdownUpdate(ctx, doc.contentRef, mdUpdate, "项目文档");
-    }
-
-    assertNotAborted(signal, "更新项目文档");
-    if (title !== undefined || tags !== undefined) {
-      doc = await plugin.data.documents.update(
-        id,
-        { title, tags },
-        { expectedRevision: expectedRevision ?? doc.revision },
-      );
-    }
-
-    let contentRevision: string | undefined;
-    if (mdUpdate.hasMarkdown && doc.contentRef) {
-      const res = await applyMarkdownUpdate(ctx, doc.contentRef, mdUpdate, "项目文档");
-      contentRevision = res.revision;
-      const refreshed = await plugin.data.documents.get(id);
-      if (refreshed) doc = refreshed;
-    }
-
-    return {
-      ...mapDocument(doc),
-      ...(contentRevision !== undefined ? { contentRevision } : {}),
-    } as JsonValue;
+    return await updateEntityWithContentSafety({
+      ctx,
+      kind: "document",
+      label: "项目文档",
+      entity: doc,
+      contentRef: doc.contentRef,
+      expectedRevision,
+      changedMetaFields,
+      mdUpdate,
+      commitMetadata: (rev) =>
+        plugin.data.documents.update(id, commitPatch, { expectedRevision: rev }),
+      rollbackMetadata: (rev) =>
+        plugin.data.documents.update(id, rollbackPatch, { expectedRevision: rev }),
+      refreshEntity: () => plugin.data.documents.get(id),
+      mapEntity: mapDocument,
+    });
   },
 
   async move_doc({ plugin, signal }, params) {
@@ -607,7 +756,11 @@ export const noteActions: Record<string, ActionHandler> = {
     const description = optStrAllowEmpty(params, "description");
     const tags = optTags(params);
     assertNotAborted(signal, "创建白板");
-    const wb = await plugin.data.whiteboards.create({ title, description, tags });
+    const wb = await plugin.data.whiteboards.create({
+      title,
+      ...(description !== undefined ? { description } : {}),
+      ...(tags !== undefined ? { tags } : {}),
+    });
     return mapWhiteboard(wb) as JsonValue;
   },
 
@@ -618,18 +771,21 @@ export const noteActions: Record<string, ActionHandler> = {
     const description = optStrAllowEmpty(params, "description");
     const tags = optTags(params);
     const expectedRevision = optRevision(params, "expectedRevision");
-    if (title === undefined && description === undefined && tags === undefined) {
+    const patch = {
+      ...(title !== undefined ? { title } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(tags !== undefined ? { tags } : {}),
+    };
+    if (Object.keys(patch).length === 0) {
       throw new Error("至少提供 title、description 或 tags 之一");
     }
     const existing = await plugin.data.whiteboards.get(id);
     if (!existing) throw new Error(`未找到白板：${id}`);
     assertNotAborted(signal, "更新白板");
     try {
-      const updated = await plugin.data.whiteboards.update(
-        id,
-        { title, description, tags },
-        { expectedRevision: expectedRevision ?? existing.revision },
-      );
+      const updated = await plugin.data.whiteboards.update(id, patch, {
+        expectedRevision: expectedRevision ?? existing.revision,
+      });
       return mapWhiteboard(updated) as JsonValue;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

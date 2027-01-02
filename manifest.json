@@ -1,18 +1,18 @@
 {
   "id": "nichi.tau-mcp-bridge",
   "name": "Tau MCP 桥接",
-  "description": "启动仅限本机回环的令牌鉴权桥接服务，让外部 MCP 客户端安全读写当前 Tau 资料库（含精准块编辑、闪卡、日历/待办、白板与表格数据库）。",
+  "description": "启动仅限本机回环的令牌鉴权桥接服务，按资料库隔离连接，让外部 MCP 客户端安全读写当前 Tau 资料库（含精准块编辑、闪卡、日历/待办与白板）。",
   "categories": ["page", "ai"],
-  "keywords": ["MCP", "AI", "桥接", "资料库", "闪卡", "日历", "待办", "表格", "数据库", "Claude", "Cursor", "Antigravity"],
+  "keywords": ["MCP", "AI", "桥接", "资料库", "闪卡", "日历", "待办", "白板", "Claude", "Cursor", "Antigravity"],
   "locales": ["zh-CN", "en-US"],
   "i18n": {
     "en-US": {
       "name": "Tau MCP Bridge",
-      "description": "Start a localhost-only token-authenticated bridge so external MCP clients can securely read and write notes, block edits, flashcards, calendar, todos, whiteboards, and data tables.",
-      "keywords": ["MCP", "AI", "bridge", "notes", "flashcards", "calendar", "todos", "table", "database", "Claude", "Cursor", "Antigravity"]
+      "description": "Start a localhost-only, workspace-isolated, token-authenticated bridge so external MCP clients can securely read and write notes, block edits, flashcards, calendar, todos, and whiteboards.",
+      "keywords": ["MCP", "AI", "bridge", "notes", "flashcards", "calendar", "todos", "whiteboard", "Claude", "Cursor", "Antigravity"]
     }
   },
-  "version": "1.1.1",
+  "version": "1.2.0",
   "targets": {
     "desktop": {
       "minAppVersion": "0.79.4"
@@ -53,7 +53,13 @@
     "scope": "workspace",
     "activation": "workspace-ready",
     "lifetime": "persistent",
-    "reason": "在本地回环地址 127.0.0.1 启动桥接服务并原子写入权限受限的本机连接配置文件，供外部 AI 工具通过 MCP 安全读写当前 Tau 资料库（含精准块编辑、闪卡、日历/待办、白板与表格数据库）。",
-    "systemAccess": ["network", "filesystem"]
+    "reason": "在本地回环地址 127.0.0.1 为当前资料库启动独立桥接服务，原子写入按资料库隔离的本机连接配置文件，并在 Windows 上通过官方后台工具执行 icacls.exe 将连接配置文件收紧为仅当前用户可读写，供外部 AI 工具通过 MCP 安全读写当前 Tau 资料库。",
+    "systemAccess": ["network", "filesystem", "process"],
+    "tools": [
+      {
+        "id": "icacls",
+        "command": "icacls.exe"
+      }
+    ]
   }
 }

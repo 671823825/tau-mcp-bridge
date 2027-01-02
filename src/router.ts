@@ -4,7 +4,6 @@ import { contentActions } from "./actions/content";
 import { flashcardActions } from "./actions/flashcards";
 import { noteActions } from "./actions/notes";
 import { readonlyActions } from "./actions/readonly";
-import { getTableIpcInvoker, tableActions } from "./actions/tables";
 import { todoActions } from "./actions/todos";
 import type { ActionExecutionContext, ActionHandler } from "./lib/types";
 import { asObj } from "./lib/validation";
@@ -16,7 +15,6 @@ const ACTION_MAP: Record<string, ActionHandler> = {
   ...calendarActions,
   ...todoActions,
   ...readonlyActions,
-  ...tableActions,
 };
 
 export interface RouterDeps {
@@ -50,7 +48,6 @@ export async function handleBridgeAction(
       allPermissionsGranted: ungranted.length === 0,
       permissions: perms,
       backend: status,
-      dataTableChannel: Boolean(getTableIpcInvoker()),
       actions: getRegisteredActions(),
     } as unknown as JsonValue;
   }

@@ -11,24 +11,61 @@ interface CachedResult {
   at: number;
 }
 
-function stableStringify(value: unknown): string {
+export interface BatchProgressEntry {
+  fingerprint: string;
+  completedByIndex: Map<number, JsonValue>;
+  updatedAt: number;
+}
+
+export function stableStringify(value: unknown): string {
+  if (value === undefined) return "null";
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
-    a.localeCompare(b),
-  );
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
 }
 
 /**
- * 前端请求取消控制器与短时 requestId 幂等缓存（与后台账本形成双保险）。
+ * 归一化业务参数（剥离顶层控制字段 requestId），保证首次省略 requestId（由 MCP 自动生成）
+ * 与后续显式回传该 requestId 续建/去重时，参数指纹 100% 一致。
+ */
+export function normalizeBusinessParams(params: unknown): unknown {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    return params;
+  }
+  const copy = { ...(params as Record<string, unknown>) };
+  delete copy.requestId;
+  return copy;
+}
+
+export function buildActionFingerprint(action: string, params: unknown): string {
+  return `${action}:${stableStringify(normalizeBusinessParams(params))}`;
+}
+
+/**
+ * 前端请求取消控制器、在途 requestId 互斥保护、短时幂等缓存与批量操作断点进度账本。
+ * 必须在插件 create() 闭包内实例化，确保按资料库与启用生命周期彻底隔离。
  */
 export class FrontendExecutionRegistry {
   private readonly controllers = new Map<string, AbortController>();
   private readonly aliasToRpcId = new Map<string, string>();
   private readonly cache = new Map<string, CachedResult>();
+  private readonly batchProgress = new Map<string, BatchProgressEntry>();
+
+  isRequestIdInFlight(requestId: string | undefined): boolean {
+    if (!requestId) return false;
+    const activeRpcId = this.aliasToRpcId.get(requestId);
+    return Boolean(activeRpcId && this.controllers.has(activeRpcId));
+  }
 
   start(rpcId: string, requestId?: string): AbortController {
+    if (requestId && this.isRequestIdInFlight(requestId)) {
+      throw new Error(
+        `requestId '${requestId}' 正在当前资料库前端执行中，请等待前序请求完成或稍后调用 tau_check_request 核实进度，切勿并发重复提交。`,
+      );
+    }
     const controller = new AbortController();
     this.controllers.set(rpcId, controller);
     if (requestId) {
@@ -61,6 +98,16 @@ export class FrontendExecutionRegistry {
     return false;
   }
 
+  dispose(): void {
+    for (const c of this.controllers.values()) {
+      c.abort();
+    }
+    this.controllers.clear();
+    this.aliasToRpcId.clear();
+    this.cache.clear();
+    this.batchProgress.clear();
+  }
+
   private prune(): void {
     const now = Date.now();
     for (const [k, v] of this.cache.entries()) {
@@ -75,6 +122,18 @@ export class FrontendExecutionRegistry {
         this.cache.delete(entries[i][0]);
       }
     }
+    for (const [k, v] of this.batchProgress.entries()) {
+      if (now - v.updatedAt > DEFAULT_CACHE_TTL_MS) {
+        this.batchProgress.delete(k);
+      }
+    }
+    if (this.batchProgress.size > MAX_CACHE_ENTRIES) {
+      const entries = [...this.batchProgress.entries()].sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+      const drop = entries.length - MAX_CACHE_ENTRIES;
+      for (let i = 0; i < drop; i += 1) {
+        this.batchProgress.delete(entries[i][0]);
+      }
+    }
   }
 
   lookupCached(
@@ -86,7 +145,7 @@ export class FrontendExecutionRegistry {
     this.prune();
     const entry = this.cache.get(requestId);
     if (!entry) return { hit: false };
-    const fp = `${action}:${stableStringify(params)}`;
+    const fp = buildActionFingerprint(action, params);
     if (entry.fingerprint !== fp) {
       throw new Error(`requestId '${requestId}' 已被不同操作或参数使用，请更换新的 requestId。`);
     }
@@ -102,11 +161,45 @@ export class FrontendExecutionRegistry {
     if (!requestId) return;
     this.prune();
     this.cache.set(requestId, {
-      fingerprint: `${action}:${stableStringify(params)}`,
+      fingerprint: buildActionFingerprint(action, params),
       ok: outcome.ok,
       result: outcome.result,
       error: outcome.error,
       at: Date.now(),
     });
+  }
+
+  /**
+   * 按 requestId 获取或创建批量执行进度条目（校验去除了 requestId 的业务参数指纹），
+   * 用于中断后按项跳过已成功记录，避免重复创建。
+   */
+  getOrCreateBatchProgress(
+    requestId: string | undefined,
+    action: string,
+    params: unknown,
+  ): BatchProgressEntry | null {
+    if (!requestId) return null;
+    this.prune();
+    const fp = buildActionFingerprint(action, params);
+    const existing = this.batchProgress.get(requestId);
+    if (existing) {
+      if (existing.fingerprint !== fp) {
+        throw new Error(`requestId '${requestId}' 已被不同操作或参数使用，请更换新的 requestId。`);
+      }
+      existing.updatedAt = Date.now();
+      return existing;
+    }
+    const created: BatchProgressEntry = {
+      fingerprint: fp,
+      completedByIndex: new Map(),
+      updatedAt: Date.now(),
+    };
+    this.batchProgress.set(requestId, created);
+    return created;
+  }
+
+  clearBatchProgress(requestId: string | undefined): void {
+    if (!requestId) return;
+    this.batchProgress.delete(requestId);
   }
 }

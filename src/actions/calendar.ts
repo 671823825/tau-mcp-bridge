@@ -20,6 +20,7 @@ import {
   optNullableStr,
   optRevision,
   optStr,
+  optStrAllowEmpty,
   optStrArray,
   reqBool,
   reqId,
@@ -144,11 +145,18 @@ export const calendarActions: Record<string, ActionHandler> = {
     const startTimeZone = optStr(params, "startTimeZone");
     const endTimeZone = optStr(params, "endTimeZone");
     const reminders = optReminders(params);
-    const notes = typeof params.notes === "string" ? { markdown: params.notes } : undefined;
-    const recurrence =
-      params.recurrence !== undefined
-        ? (params.recurrence as PluginCalendarRecurrenceRule | null)
-        : undefined;
+    const notesRaw = optStrAllowEmpty(params, "notes");
+    const notes = notesRaw !== undefined ? { markdown: notesRaw } : undefined;
+    let recurrence: PluginCalendarRecurrenceRule | null | undefined;
+    if (params.recurrence !== undefined) {
+      if (
+        params.recurrence !== null &&
+        (typeof params.recurrence !== "object" || Array.isArray(params.recurrence))
+      ) {
+        throw new Error("参数 'recurrence' 必须为重复规则对象或 null");
+      }
+      recurrence = params.recurrence as PluginCalendarRecurrenceRule | null;
+    }
 
     const input: PluginCalendarInput = {
       title,
@@ -186,10 +194,16 @@ export const calendarActions: Record<string, ActionHandler> = {
     const startTimeZone = optStr(params, "startTimeZone");
     const endTimeZone = optStr(params, "endTimeZone");
     const reminders = optReminders(params);
-    const recurrence =
-      params.recurrence !== undefined
-        ? (params.recurrence as PluginCalendarRecurrenceRule | null)
-        : undefined;
+    let recurrence: PluginCalendarRecurrenceRule | null | undefined;
+    if (params.recurrence !== undefined) {
+      if (
+        params.recurrence !== null &&
+        (typeof params.recurrence !== "object" || Array.isArray(params.recurrence))
+      ) {
+        throw new Error("参数 'recurrence' 必须为重复规则对象或 null");
+      }
+      recurrence = params.recurrence as PluginCalendarRecurrenceRule | null;
+    }
 
     const patch: PluginCalendarPatch = {
       ...(title !== undefined ? { title } : {}),

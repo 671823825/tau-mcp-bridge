@@ -6,14 +6,13 @@ import type {
   PluginFlashcardType,
 } from "@tau/plugins";
 import { markdownToNodes, type SlateNode } from "../lib/nodes";
-import type { ActionHandler, ActionParams } from "../lib/types";
+import { PartialCommitError, type ActionHandler, type ActionParams } from "../lib/types";
 import {
   asObj,
   assertNotAborted,
   assertPermissionsGranted,
   newId,
   optEnumOrUndefined,
-  optRevision,
   optStr,
   optTags,
   reqEnum,
@@ -351,30 +350,158 @@ export const flashcardActions: Record<string, ActionHandler> = {
     return created as unknown as JsonValue;
   },
 
-  async create_flashcards({ plugin, signal }, params) {
+  async create_flashcards({ plugin, signal, requestId, registry, resumeState }, params) {
     await assertPermissionsGranted(plugin, ["flashcards:write"]);
     const deckId = reqNum(params, "deckId");
     const rawCards = Array.isArray(params.cards) ? params.cards : [];
     if (rawCards.length === 0) throw new Error("cards 不能为空");
     if (rawCards.length > 100) throw new Error("单次最多批量创建 100 张闪卡");
 
-    const cards: unknown[] = [];
+    const progress =
+      registry && requestId
+        ? registry.getOrCreateBatchProgress(requestId, "create_flashcards", params)
+        : null;
+
+    // 消除前后端状态分裂（Split-Brain）：若前端已重载但持久化后台仍保留 partial 续建进度，
+    // 优先从后台下发的 resumeState 恢复已完成索引；若索引不完整则拒绝从 0 重跑防止重复建卡。
+    const completedByIndex = progress?.completedByIndex ?? new Map<number, JsonValue>();
+    if (resumeState && completedByIndex.size === 0) {
+      const indices = Array.isArray(resumeState.createdIndices)
+        ? resumeState.createdIndices.filter(
+            (idx): idx is number =>
+              typeof idx === "number" && Number.isInteger(idx) && idx >= 0 && idx < rawCards.length,
+          )
+        : [];
+      const resumeCards = Array.isArray(resumeState.cards) ? resumeState.cards : [];
+      const expectedCount =
+        typeof resumeState.createdCount === "number" ? resumeState.createdCount : indices.length;
+
+      if (indices.length > 0 && indices.length === expectedCount) {
+        for (let k = 0; k < indices.length; k += 1) {
+          const idx = indices[k];
+          const cardVal = (resumeCards[k] ?? { index: idx, resumed: true }) as JsonValue;
+          completedByIndex.set(idx, cardVal);
+        }
+        if (progress) progress.updatedAt = Date.now();
+      } else if (expectedCount > 0) {
+        throw new PartialCommitError(
+          `[PARTIAL_COMMIT] 前端已重载且后台续建进度缺少完整已完成索引（已建 ${expectedCount} 张），为防止重复创建已拒绝从头执行；请在 Tau 卡组中核对后仅提交剩余卡片。`,
+          {
+            partialCommit: true,
+            interrupted: true,
+            deckId,
+            totalCount: rawCards.length,
+            createdCount: expectedCount,
+            ...(requestId ? { requestId } : {}),
+          } as unknown as JsonValue,
+          { resumable: false },
+        );
+      }
+    }
+
     const failed: Array<{ index: number; message: string }> = [];
+    let resumedCount = 0;
+
+    const collectCommittedSnapshot = () => {
+      const sortedEntries = [...completedByIndex.entries()].sort(([a], [b]) => a - b);
+      const createdIndices = sortedEntries.map(([idx]) => idx);
+      const cards = sortedEntries.map(([, card]) => card);
+      const remainingIndices: number[] = [];
+      for (let j = 0; j < rawCards.length; j += 1) {
+        if (!completedByIndex.has(j)) {
+          remainingIndices.push(j);
+        }
+      }
+      return { createdIndices, cards, remainingIndices };
+    };
+
+    const buildPartialAbortError = (stoppedAtIndex: number) => {
+      const { createdIndices, cards, remainingIndices } = collectCommittedSnapshot();
+      const resumable = Boolean(progress && requestId);
+      const partialResult: JsonValue = {
+        partialCommit: true,
+        interrupted: true,
+        deckId,
+        totalCount: rawCards.length,
+        createdCount: cards.length,
+        resumedCount,
+        failedCount: failed.length,
+        remainingCount: remainingIndices.length,
+        stoppedAtIndex,
+        createdIndices,
+        remainingIndices,
+        cards,
+        failed,
+        ...(requestId ? { requestId } : {}),
+      } as unknown as JsonValue;
+      const hint = resumable
+        ? `请使用相同的 requestId='${requestId}' 和相同参数重新调用 tau_create_flashcards 断点续建剩余 ${remainingIndices.length} 张（已创建的 ${cards.length} 张会自动跳过，不会重复创建）；切勿更换新的 requestId 整批重跑。`
+        : `本次请求未提供可续建的 requestId，请核对已创建的 ${cards.length} 张闪卡后仅提交剩余未创建的卡片，切勿整批重跑。`;
+      return new PartialCommitError(
+        `[PARTIAL_COMMIT] 批量制卡在第 ${stoppedAtIndex + 1}/${rawCards.length} 张前中断，此前已有 ${cards.length} 张闪卡成功创建。${hint}`,
+        partialResult,
+        { resumable },
+      );
+    };
+
+    const abortOrPartial = (index: number, fallbackErr?: unknown): never => {
+      if (completedByIndex.size > 0) {
+        throw buildPartialAbortError(index);
+      }
+      if (registry && requestId) {
+        registry.clearBatchProgress(requestId);
+      }
+      if (fallbackErr !== undefined) {
+        throw fallbackErr;
+      }
+      assertNotAborted(signal, `创建第 ${index + 1} 张闪卡`);
+      throw new Error(`批量制卡在第 ${index + 1} 张前被取消。`);
+    };
 
     for (let i = 0; i < rawCards.length; i += 1) {
-      assertNotAborted(signal, `创建第 ${i + 1} 张闪卡`);
+      // 已在同 requestId 之前轮次创建成功的卡片，直接复用，绝不重复调用 createCard
+      if (completedByIndex.has(i)) {
+        resumedCount += 1;
+        continue;
+      }
+
+      if (signal.aborted) {
+        abortOrPartial(i);
+      }
+
       try {
         const draft = await buildFlashcardDraft(plugin, asObj(rawCards[i]));
-        const card = await plugin.flashcards.createCard({ deckId, ...draft });
-        cards.push(card);
+        if (signal.aborted) {
+          abortOrPartial(i);
+        }
+        const card = (await plugin.flashcards.createCard({
+          deckId,
+          ...draft,
+        })) as unknown as JsonValue;
+        // 即使 createCard 落库瞬间收到中止信号，也先登记已创建结果，防止续建时重复创建这一张
+        completedByIndex.set(i, card);
+        if (progress) {
+          progress.updatedAt = Date.now();
+        }
       } catch (err) {
-        failed.push({ index: i, message: err instanceof Error ? err.message : String(err) });
+        if (err instanceof PartialCommitError) throw err;
+        if (signal.aborted) {
+          abortOrPartial(i, err);
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        failed.push({ index: i, message: msg });
       }
+    }
+
+    const { cards } = collectCommittedSnapshot();
+    if (registry && requestId) {
+      registry.clearBatchProgress(requestId);
     }
 
     return {
       deckId,
       createdCount: cards.length,
+      resumedCount,
       failedCount: failed.length,
       cards,
       failed,

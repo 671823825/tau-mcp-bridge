@@ -253,10 +253,32 @@ export function parseInlineMarkdown(text: string): SlateNode[] {
   return out.length > 0 ? out : [{ text: "" }];
 }
 
+function matchCodeFenceOpen(line: string): { fenceLen: number; language: string } | null {
+  const m = line.match(/^(`{3,})([^\n]*)$/);
+  if (!m) return null;
+  const info = m[2];
+  // 信息串内含反引号（如单行行内代码 ```foo```）不是代码块围栏，交由普通段落处理
+  if (info.includes("`")) return null;
+  const language = info.trim().split(/\s+/)[0] || "plaintext";
+  return { fenceLen: m[1].length, language };
+}
+
+function isMarkdownBlockStarter(line: string): boolean {
+  return (
+    matchCodeFenceOpen(line) !== null ||
+    /^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line) ||
+    /^(#{1,6})\s+\S/.test(line) ||
+    /^\s*>\s?/.test(line) ||
+    /^\s*[-*+]\s+/.test(line) ||
+    /^\s*\d+\.\s+/.test(line)
+  );
+}
+
 /**
  * 零依赖 Markdown -> Tau 0.79.4 原生 Slate 节点解析器。
- * 覆盖：围栏代码块、H1-H6 标题、分割线、引用块、勾选待办、无序/有序列表、普通段落与行内格式。
- * 保证所有产出满足 Tau assertContentNodes 约束（顶层为元素、元素必有非空 children、文本叶节点无 children）。
+ * 覆盖：围栏代码块（支持 >=3 反引号与带属性信息串）、H1-H6 标题、分割线、引用块、勾选待办、无序/有序列表、普通段落与行内格式。
+ * 保证所有产出满足 Tau assertContentNodes 约束（顶层为元素、元素必有非空 children、文本叶节点无 children），
+ * 且每轮循环严格推进游标，杜绝任何输入下的同步死循环。
  */
 export function markdownToTauNodes(markdown: string): SlateNode[] {
   const lines = String(markdown ?? "").replace(/\r\n/g, "\n").split("\n");
@@ -272,20 +294,20 @@ export function markdownToTauNodes(markdown: string): SlateNode[] {
       continue;
     }
 
-    // 1. 围栏代码块 ```lang ... ```
-    const fenceMatch = line.match(/^```([^\s`]*)\s*$/);
-    if (fenceMatch) {
-      const language = fenceMatch[1] || "plaintext";
+    // 1. 围栏代码块（支持 >=3 个反引号与 ```ts title="demo" 等属性信息串）
+    const fence = matchCodeFenceOpen(line);
+    if (fence) {
+      const closeFenceRegex = new RegExp(`^\\s*\`{${fence.fenceLen},}\\s*$`);
       const codeLines: string[] = [];
       i += 1;
-      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+      while (i < lines.length && !closeFenceRegex.test(lines[i])) {
         codeLines.push(lines[i]);
         i += 1;
       }
-      if (i < lines.length) i += 1; // 跳过结束 ```
+      if (i < lines.length) i += 1; // 跳过结束围栏
       blocks.push({
         type: "code-block",
-        language,
+        language: fence.language,
         code: codeLines.join("\n"),
         uuid: newId(),
         children: [{ type: "formatted", text: "" }],
@@ -303,13 +325,13 @@ export function markdownToTauNodes(markdown: string): SlateNode[] {
       continue;
     }
 
-    // 3. 标题 #..######
-    const headingMatch = line.match(/^(#{1,6})\s+(.+?)\s*$/);
+    // 3. 标题 #..######（须含至少一个非空白字符，避免 "# " 空标题死循环）
+    const headingMatch = line.match(/^(#{1,6})\s+(\S.*)$/);
     if (headingMatch) {
       blocks.push({
         type: "header",
         level: headingMatch[1].length as 1 | 2 | 3 | 4 | 5 | 6,
-        children: parseInlineMarkdown(headingMatch[2]),
+        children: parseInlineMarkdown(headingMatch[2].trim()),
       });
       i += 1;
       continue;
@@ -388,27 +410,20 @@ export function markdownToTauNodes(markdown: string): SlateNode[] {
       continue;
     }
 
-    // 8. 普通段落（合并连续非空普通行）
+    // 8. 普通段落：do..while 严格保证每轮至少消费 1 行，彻底消除同步死循环可能
     const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== "" &&
-      !/^```/.test(lines[i]) &&
-      !/^(#{1,6})\s+/.test(lines[i]) &&
-      !/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(lines[i]) &&
-      !/^\s*>\s?/.test(lines[i]) &&
-      !/^\s*[-*+]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i])
-    ) {
+    do {
       paraLines.push(lines[i]);
       i += 1;
-    }
-    if (paraLines.length > 0) {
-      blocks.push({
-        type: "paragraph",
-        children: parseInlineMarkdown(paraLines.join("\n")),
-      });
-    }
+    } while (
+      i < lines.length &&
+      lines[i].trim() !== "" &&
+      !isMarkdownBlockStarter(lines[i])
+    );
+    blocks.push({
+      type: "paragraph",
+      children: parseInlineMarkdown(paraLines.join("\n")),
+    });
   }
 
   return blocks.length > 0 ? blocks : [{ type: "paragraph", children: [{ text: "" }] }];
